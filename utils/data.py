@@ -40,6 +40,7 @@ ALLOW_SNAPSHOT_FALLBACK = True  # the update script sets this to False
 PERIOD_DAYS = {"1mo": 31, "3mo": 93, "6mo": 186, "1y": 366, "2y": 731, "5y": 1827, "10y": 3653, "max": None}
 FETCH_ATTEMPTS = 2
 RETRY_DELAY = 0.5
+SNAPSHOT_MAX_AGE_DAYS = 3  # use stored data without calling Yahoo while it is this fresh
 LIVE_COOLDOWN_SECONDS = 300  # after a failed live fetch, skip Yahoo for 5 minutes so pages stay responsive
 _live_failed_at = 0.0
 
@@ -127,7 +128,14 @@ def _fetch_history_live(ticker, period="1y", interval="1d", start=None, end=None
 
 
 def _fetch_history(ticker, period="1y", interval="1d", start=None, end=None):
-    """Fetch OHLCV from Yahoo; fall back to the stored snapshot if Yahoo returns nothing."""
+    """Use a fresh stored snapshot if there is one (no network); otherwise Yahoo, then any older snapshot."""
+    if ALLOW_SNAPSHOT_FALLBACK:
+        full = _load_snapshot(ticker)
+        if not full.empty and (pd.Timestamp.now(tz="Asia/Kolkata") - full.index[-1]).days <= SNAPSHOT_MAX_AGE_DAYS:
+            snap = _slice_snapshot(full, period, interval, start, end)
+            if not snap.empty:
+                snap.attrs["source"] = "snapshot"
+                return snap
     data = _fetch_history_live(ticker, period, interval, start, end)
     if not data.empty:
         data.attrs["source"] = "live"
@@ -208,8 +216,9 @@ def _get_fast_and_history_metrics(ticker):
         mcap = fi.get("marketCap")
         high_52w = fi.get("yearHigh")
         low_52w = fi.get("yearLow")
+        _mark_live(True)
     except Exception:
-        pass
+        _mark_live(False)
 
     hist = _fetch_history(ticker, period="1y", interval="1d")
     if not hist.empty:
@@ -244,7 +253,11 @@ def _fetch_info_cached(ticker):
     """Yahoo .info (quoteSummary). Raises when empty so a failure is never cached."""
     if _live_blocked():
         raise ValueError("live data on cooldown")
-    raw = _retry(lambda: yf.Ticker(ticker).info or {}, attempts=1)
+    try:
+        raw = yf.Ticker(ticker).info or {}
+    except Exception:
+        _mark_live(False)
+        raise
     if not any(raw.get(k) is not None for k in ("trailingPE", "priceToBook", "returnOnEquity")):
         raise ValueError(f"Yahoo returned no fundamentals for {ticker}")
     return raw

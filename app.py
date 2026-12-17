@@ -1,13 +1,7 @@
+import importlib
+
 import streamlit as st
 
-from modules import algorithmic_trading
-from modules import analytics
-from modules import bank_screener
-from modules import garch
-from modules import moving_averages
-from modules import pairs_trading
-from modules import portfolio
-from modules import risk_frontier
 from utils.data import BANK_OPTIONS
 from utils.ui import inject_custom_css, render_page_header
 
@@ -36,15 +30,15 @@ inject_custom_css()
 
 PAGES = {
     "Home": None,
-    "Bank Screener & Scanner": bank_screener.render,
-    "Portfolio Analysis": portfolio.render,
-    "Efficient Frontier & Monte Carlo": risk_frontier.render,
-    "Pairs Trading Lab": pairs_trading.render,
-    "GARCH Modelling": garch.render,
-    "Algorithmic Trading": algorithmic_trading.render,
-    "Moving Averages": moving_averages.render,
-    "Financial Analytics": analytics.render,
-}
+    "Bank Screener & Scanner": "bank_screener",
+    "Portfolio Analysis": "portfolio",
+    "Efficient Frontier & Monte Carlo": "risk_frontier",
+    "Pairs Trading Lab": "pairs_trading",
+    "GARCH Modelling": "garch",
+    "Algorithmic Trading": "algorithmic_trading",
+    "Moving Averages": "moving_averages",
+    "Financial Analytics": "analytics",
+}  # module names, imported only when the page is opened (keeps start-up fast and memory low)
 
 if "nav_page" not in st.session_state:
     st.session_state["nav_page"] = "Home"
@@ -174,4 +168,4 @@ else:
         )
     with top_col2:
         st.caption(f"Current Module: **{selected_page}**  ·  Use the sidebar or Home to switch modules.")
-    PAGES[selected_page]()
+    importlib.import_module(f"modules.{PAGES[selected_page]}").render()
