@@ -43,20 +43,33 @@ def render():
 
     with tab_fund:
         try:
+            refresh_clicked = st.button("Refresh Fundamentals", key="btn_refresh_fund")
             with st.spinner("Loading bank fundamentals..."):
-                fund_df = get_bank_fundamentals()
+                fund_df = get_bank_fundamentals(force_refresh=refresh_clicked)
 
             if fund_df.empty:
                 st.warning("Unable to load bank fundamental data.")
             else:
                 kpi_cols = st.columns(len(fund_df))
                 for col_ui, (_, row) in zip(kpi_cols, fund_df.iterrows()):
-                    pb_str = f"P/B {row['Price / Book']:.2f}x" if pd.notna(row["Price / Book"]) else "P/B N/A"
-                    roe_str = f"ROE {row['ROE (%)']:.1f}%" if pd.notna(row["ROE (%)"]) else "ROE N/A"
                     px_str = f"₹{row['Price (₹)']:,.2f}" if pd.notna(row["Price (₹)"]) else "N/A"
-                    col_ui.metric(row["Bank"], px_str, f"{pb_str} | {roe_str}")
+                    if pd.notna(row["Price / Book"]) or pd.notna(row["ROE (%)"]):
+                        pb_str = f"P/B {row['Price / Book']:.2f}x" if pd.notna(row["Price / Book"]) else "P/B N/A"
+                        roe_str = f"ROE {row['ROE (%)']:.1f}%" if pd.notna(row["ROE (%)"]) else "ROE N/A"
+                        sub_str = f"{pb_str} | {roe_str}"
+                    elif pd.notna(row["From 52W High (%)"]):
+                        sub_str = f"{row['From 52W High (%)']:+.1f}% vs 52W High"
+                    else:
+                        sub_str = "Price unavailable"
+                    col_ui.metric(row["Bank"], px_str, sub_str, delta_color="off")
 
                 st.dataframe(fund_df.set_index("Bank"), width="stretch")
+
+                if fund_df["Trailing P/E"].isna().all() and fund_df["Price / Book"].isna().all():
+                    st.info(
+                        "Yahoo Finance rate-limited the fundamental ratios endpoint (P/E, P/B, ROE, Dividend Yield) on this host IP. "
+                        "Price, Market Cap, 52W Range, and 1Y Beta are shown using live market data — click Refresh Fundamentals to retry."
+                    )
 
                 chart_df = fund_df.dropna(subset=["Price / Book", "ROE (%)", "Market Cap (₹ Cr)"])
                 if not chart_df.empty:
@@ -79,6 +92,25 @@ def render():
                     )
                     fig_val.update_layout(hovermode="closest")
                     st.plotly_chart(fig_val, width="stretch")
+                else:
+                    fallback_chart_df = fund_df.dropna(subset=["Market Cap (₹ Cr)", "From 52W High (%)"])
+                    if not fallback_chart_df.empty:
+                        fig_fb = px.bar(
+                            fallback_chart_df,
+                            x="Bank",
+                            y="From 52W High (%)",
+                            color="Bank",
+                            hover_data=["Price (₹)", "Market Cap (₹ Cr)", "Beta"],
+                        )
+                        style_plotly_figure(
+                            fig_fb,
+                            title="Distance from 52-Week High (%)",
+                            xaxis_title="Bank",
+                            yaxis_title="From 52W High (%)",
+                            height=380,
+                        )
+                        fig_fb.update_layout(hovermode="closest")
+                        st.plotly_chart(fig_fb, width="stretch")
 
         except Exception as e:
             st.error(f"Unable to fetch fundamentals: {e}")
