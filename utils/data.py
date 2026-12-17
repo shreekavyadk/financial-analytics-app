@@ -38,10 +38,22 @@ FUNDAMENTALS_FILE = DATA_DIR / "fundamentals.csv"
 ALLOW_SNAPSHOT_FALLBACK = True  # the update script sets this to False
 
 PERIOD_DAYS = {"1mo": 31, "3mo": 93, "6mo": 186, "1y": 366, "2y": 731, "5y": 1827, "10y": 3653, "max": None}
-FETCH_ATTEMPTS = 3
+FETCH_ATTEMPTS = 2
+RETRY_DELAY = 0.5
+LIVE_COOLDOWN_SECONDS = 300  # after a failed live fetch, skip Yahoo for 5 minutes so pages stay responsive
+_live_failed_at = 0.0
 
 
-def _retry(fn, attempts=FETCH_ATTEMPTS, delay=1.5):
+def _live_blocked():
+    return ALLOW_SNAPSHOT_FALLBACK and (time.time() - _live_failed_at) < LIVE_COOLDOWN_SECONDS
+
+
+def _mark_live(ok):
+    global _live_failed_at
+    _live_failed_at = 0.0 if ok else time.time()
+
+
+def _retry(fn, attempts=FETCH_ATTEMPTS, delay=RETRY_DELAY):
     """Call fn(); retry with growing delay. Re-raises the last error."""
     last_exc = None
     for i in range(attempts):
@@ -89,6 +101,8 @@ def _slice_snapshot(df, period, interval, start, end):
 
 
 def _fetch_history_live(ticker, period="1y", interval="1d", start=None, end=None):
+    if _live_blocked():
+        return pd.DataFrame()
     ticker_obj = yf.Ticker(ticker)
 
     def _call():
@@ -104,8 +118,11 @@ def _fetch_history_live(ticker, period="1y", interval="1d", start=None, end=None
         return data
 
     try:
-        return _retry(_call)
+        data = _retry(_call)
+        _mark_live(True)
+        return data
     except Exception:
+        _mark_live(False)
         return pd.DataFrame()
 
 
@@ -184,6 +201,8 @@ def _get_fast_and_history_metrics(ticker):
     price = mcap = high_52w = low_52w = None
 
     try:
+        if _live_blocked():
+            raise RuntimeError("live data on cooldown")
         fi = ticker_obj.fast_info
         price = fi.get("lastPrice") or fi.get("regularMarketPrice")
         mcap = fi.get("marketCap")
@@ -223,7 +242,9 @@ def _safe_metrics(ticker):
 @st.cache_data(ttl=21600, show_spinner=False)
 def _fetch_info_cached(ticker):
     """Yahoo .info (quoteSummary). Raises when empty so a failure is never cached."""
-    raw = _retry(lambda: yf.Ticker(ticker).info or {}, attempts=2)
+    if _live_blocked():
+        raise ValueError("live data on cooldown")
+    raw = _retry(lambda: yf.Ticker(ticker).info or {}, attempts=1)
     if not any(raw.get(k) is not None for k in ("trailingPE", "priceToBook", "returnOnEquity")):
         raise ValueError(f"Yahoo returned no fundamentals for {ticker}")
     return raw
