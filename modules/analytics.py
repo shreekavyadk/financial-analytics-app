@@ -1,97 +1,311 @@
-
-import streamlit as st
+import numpy as np
+import pandas as pd
 import plotly.express as px
-from utils.data import get_multiple_stock_data
+import plotly.graph_objects as go
+import streamlit as st
+
+from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
+from utils.metrics import (
+    TRADING_DAYS_PER_YEAR,
+    compute_beta,
+    compute_performance_metrics,
+)
+from utils.ui import (
+    render_download_button,
+    render_page_header,
+    render_period_controls,
+    style_plotly_figure,
+)
 
 
 def render():
-
-    st.title("Financial Analytics")
-    st.write("Explore descriptive statistics and relationships between assets.")
+    render_page_header(
+        "Financial Analytics",
+        "Compare normalized performance, return distributions, rolling volatility, correlations, and market beta.",
+    )
 
     # ============================================================
     # ########## MAKE CHANGES HERE: ASSET SELECTION ##########
     # ============================================================
 
-    stock_options = {
-        "Apple": "AAPL",
-        "Microsoft": "MSFT",
-        "NVIDIA": "NVDA",
-        "Reliance": "RELIANCE.NS",
-        "TCS": "TCS.NS",
-        "Infosys": "INFY.NS"
-    }
+    col1, col2 = st.columns([2, 1])
+    with col1:
+        selected_assets = st.multiselect(
+            "Select Banks",
+            options=list(BANK_OPTIONS.keys()),
+            default=list(BANK_OPTIONS.keys()),
+        )
+    with col2:
+        benchmark_choice = st.selectbox(
+            "Benchmark Index",
+            ["None"] + list(BENCHMARK_OPTIONS.keys()),
+            index=2,
+        )
 
-    selected_assets = st.multiselect(
-        "Select Assets",
-        options=list(stock_options.keys()),
-        default=["Apple", "Microsoft", "NVIDIA"]
-    )
-
-    period = st.selectbox(
-        "Analysis Period",
-        ["6mo", "1y", "2y", "5y"],
-        index=1
-    )
+    period, start_date, end_date, _ = render_period_controls("analytics", default_period="1y")
 
     # ============================================================
     # ########## END CUSTOMIZATION ZONE ##########
     # ============================================================
 
     if not selected_assets:
-        st.info("Select at least one asset.")
+        st.info("Select at least one bank.")
         return
 
-    tickers = [
-        stock_options[asset] for asset in selected_assets
-    ]
+    tickers = [BANK_OPTIONS[asset] for asset in selected_assets]
+    if benchmark_choice != "None":
+        tickers = tickers + [BENCHMARK_OPTIONS[benchmark_choice]]
 
     try:
-        prices = get_multiple_stock_data(tickers, period)
+        prices = get_multiple_stock_data(
+            tickers,
+            period=period,
+            start=start_date,
+            end=end_date,
+            use_readable_names=True,
+        )
 
         if prices.empty:
             st.warning("No data available.")
             return
 
+        prices = prices.dropna()
         returns = prices.pct_change().dropna()
+        if returns.empty:
+            st.warning("Not enough observations for the selected date range.")
+            return
 
-        st.subheader("Historical Prices")
-        st.dataframe(prices.tail(10), use_container_width=True)
+        bank_cols = [c for c in prices.columns if c in BANK_OPTIONS]
+        normalized = (prices / prices.iloc[0]) * 100.0
 
-        st.subheader("Descriptive Statistics")
-
-        st.dataframe(
-            prices.describe(),
-            use_container_width=True
+        tab_norm, tab_vol, tab_corr, tab_season, tab_data = st.tabs(
+            [
+                "Normalized Performance",
+                "Returns & Rolling Volatility",
+                "Correlation & Risk Stats",
+                "Seasonality & Calendar",
+                "Data & Export",
+            ]
         )
 
-        st.subheader("Daily Returns")
+        with tab_norm:
+            fig_norm = go.Figure()
+            for col_name in normalized.columns:
+                is_bench = col_name == benchmark_choice
+                fig_norm.add_trace(
+                    go.Scatter(
+                        x=normalized.index,
+                        y=normalized[col_name],
+                        name=col_name,
+                        line=dict(
+                            width=2 if is_bench else 2.3,
+                            dash="dash" if is_bench else "solid",
+                        ),
+                    )
+                )
+            style_plotly_figure(
+                fig_norm,
+                title="Normalized Price Performance (Base = 100)",
+                xaxis_title="Date",
+                yaxis_title="Indexed Price (Base 100)",
+                height=480,
+            )
+            st.plotly_chart(fig_norm, width="stretch")
 
-        fig_returns = px.line(
-            returns,
-            title="Daily Percentage Returns"
-        )
+            summary_cols = st.columns(len(bank_cols))
+            for ui_col, bank_name in zip(summary_cols, bank_cols):
+                m = compute_performance_metrics(returns[bank_name])
+                ui_col.metric(
+                    bank_name,
+                    f"₹{prices[bank_name].iloc[-1]:,.2f}",
+                    f"{m['total_return']:+.2f}%",
+                )
 
-        fig_returns.update_layout(template="plotly_dark")
+        with tab_vol:
+            fig_returns = px.line(
+                returns[bank_cols] * 100.0,
+                title="Daily Percentage Returns (%)",
+                labels={"value": "Return (%)", "index": "Date", "variable": "Bank"},
+            )
+            style_plotly_figure(
+                fig_returns,
+                title="Daily Percentage Returns (%)",
+                xaxis_title="Date",
+                yaxis_title="Daily Return (%)",
+                height=380,
+            )
+            st.plotly_chart(fig_returns, width="stretch")
 
-        st.plotly_chart(fig_returns, use_container_width=True)
+            c_left, c_right = st.columns(2)
+            with c_left:
+                rolling_vol = (
+                    returns[bank_cols].rolling(21).std() * np.sqrt(TRADING_DAYS_PER_YEAR) * 100.0
+                )
+                fig_rvol = px.line(
+                    rolling_vol,
+                    labels={"value": "Ann. Volatility (%)", "index": "Date", "variable": "Bank"},
+                )
+                style_plotly_figure(
+                    fig_rvol,
+                    title="21-Day Rolling Annualized Volatility (%)",
+                    xaxis_title="Date",
+                    yaxis_title="Volatility (%)",
+                    height=380,
+                )
+                st.plotly_chart(fig_rvol, width="stretch")
 
-        st.subheader("Correlation Matrix")
+            with c_right:
+                melted = (returns[bank_cols] * 100.0).melt(
+                    var_name="Bank",
+                    value_name="Daily Return (%)",
+                )
+                fig_hist = px.histogram(
+                    melted,
+                    x="Daily Return (%)",
+                    color="Bank",
+                    barmode="overlay",
+                    opacity=0.65,
+                    nbins=45,
+                )
+                style_plotly_figure(
+                    fig_hist,
+                    title="Daily Return Distribution",
+                    xaxis_title="Daily Return (%)",
+                    yaxis_title="Frequency",
+                    height=380,
+                )
+                fig_hist.update_layout(hovermode="closest")
+                st.plotly_chart(fig_hist, width="stretch")
 
-        correlation = returns.corr()
+        with tab_corr:
+            correlation = returns.corr()
+            fig_corr = px.imshow(
+                correlation,
+                text_auto=".2f",
+                color_continuous_scale="RdBu",
+                zmin=-1,
+                zmax=1,
+            )
+            style_plotly_figure(
+                fig_corr,
+                title="Daily Return Correlation Matrix",
+                height=440,
+            )
+            fig_corr.update_layout(hovermode="closest")
+            st.plotly_chart(fig_corr, width="stretch")
 
-        fig_corr = px.imshow(
-            correlation,
-            text_auto=".2f",
-            color_continuous_scale="RdBu",
-            zmin=-1,
-            zmax=1,
-            title="Asset Return Correlations"
-        )
+            st.subheader("Return & Risk Statistics")
+            bench_series = returns[benchmark_choice] if benchmark_choice in returns.columns else None
+            stat_rows = []
+            for bank_name in bank_cols:
+                r = returns[bank_name]
+                m = compute_performance_metrics(r)
+                beta_val = compute_beta(r, bench_series) if bench_series is not None else np.nan
+                var_95 = np.percentile(r * 100.0, 5)
+                stat_rows.append(
+                    {
+                        "Bank": bank_name,
+                        "Total Return (%)": round(m["total_return"], 2),
+                        "Ann. Return (%)": round(m["annual_return"], 2),
+                        "Ann. Volatility (%)": round(m["annual_volatility"], 2),
+                        "Sharpe": round(m["sharpe_ratio"], 2),
+                        "Max Drawdown (%)": round(m["max_drawdown"], 2),
+                        "VaR 95% (Daily %)": round(var_95, 2),
+                        "Skewness": round(float(r.skew()), 2),
+                        "Kurtosis": round(float(r.kurtosis()), 2),
+                        "Beta": round(beta_val, 2) if not np.isnan(beta_val) else None,
+                    }
+                )
+            stats_df = pd.DataFrame(stat_rows).set_index("Bank")
+            st.dataframe(stats_df, width="stretch")
 
-        fig_corr.update_layout(template="plotly_dark")
+        with tab_season:
+            cal_bank = st.selectbox("Select Bank for Calendar Analysis", bank_cols, key="cal_bank")
+            cal_prices = prices[cal_bank]
+            cal_returns = returns[cal_bank] * 100.0
 
-        st.plotly_chart(fig_corr, use_container_width=True)
+            monthly_prices = cal_prices.resample("ME").last()
+            monthly_ret = monthly_prices.pct_change().dropna() * 100.0
+            if not monthly_ret.empty:
+                cal_df = pd.DataFrame(
+                    {
+                        "Year": monthly_ret.index.year,
+                        "Month": monthly_ret.index.month,
+                        "Return": monthly_ret.values,
+                    }
+                )
+                month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                pivot = cal_df.pivot(index="Year", columns="Month", values="Return")
+                pivot.columns = [month_names[m - 1] for m in pivot.columns]
+
+                fig_cal = px.imshow(
+                    pivot,
+                    text_auto=".1f",
+                    color_continuous_scale="RdYlGn",
+                    color_continuous_midpoint=0.0,
+                    aspect="auto",
+                )
+                style_plotly_figure(
+                    fig_cal,
+                    title=f"{cal_bank} — Monthly Returns Heatmap (%)",
+                    xaxis_title="Month",
+                    yaxis_title="Year",
+                    height=340,
+                )
+                fig_cal.update_layout(hovermode="closest")
+                st.plotly_chart(fig_cal, width="stretch")
+
+            dow_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+            dow_df = pd.DataFrame({"Day": cal_returns.index.day_name(), "Return": cal_returns.values})
+            dow_summary = (
+                dow_df.groupby("Day")["Return"]
+                .agg(Mean_Return="mean", Win_Rate=lambda x: (x > 0).mean() * 100.0)
+                .reindex(dow_order)
+                .dropna()
+            )
+            c_dow, c_ext = st.columns([1.2, 1])
+            with c_dow:
+                fig_dow = px.bar(
+                    dow_summary.reset_index(),
+                    x="Day",
+                    y="Mean_Return",
+                    color="Mean_Return",
+                    color_continuous_scale="RdYlGn",
+                    color_continuous_midpoint=0.0,
+                    hover_data={"Win_Rate": ":.1f"},
+                )
+                style_plotly_figure(
+                    fig_dow,
+                    title=f"{cal_bank} — Average Daily Return by Weekday (%)",
+                    xaxis_title="Weekday",
+                    yaxis_title="Mean Daily Return (%)",
+                    height=340,
+                )
+                fig_dow.update_layout(hovermode="closest")
+                st.plotly_chart(fig_dow, width="stretch")
+
+            with c_ext:
+                st.subheader("Best & Worst 5 Trading Days")
+                best_5 = cal_returns.nlargest(5).rename("Return (%)").round(2).to_frame()
+                best_5["Type"] = "Best"
+                worst_5 = cal_returns.nsmallest(5).rename("Return (%)").round(2).to_frame()
+                worst_5["Type"] = "Worst"
+                extremes_df = pd.concat([best_5, worst_5])
+                extremes_df.index = extremes_df.index.strftime("%Y-%m-%d")
+                st.dataframe(extremes_df, width="stretch")
+
+        with tab_data:
+            st.subheader("Price Descriptive Statistics")
+            st.dataframe(prices.describe().round(2), width="stretch")
+
+            st.subheader("Recent Closing Prices")
+            st.dataframe(prices.tail(15).round(2), width="stretch")
+            render_download_button(
+                prices,
+                "psu_bank_historical_prices.csv",
+                label="Download Historical Prices CSV",
+                key="dl_analytics",
+            )
 
     except Exception as e:
         st.error(f"Unable to run analytics: {e}")
