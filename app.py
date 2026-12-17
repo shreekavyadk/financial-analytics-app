@@ -20,6 +20,7 @@ st.set_page_config(
     page_title="PSU Bank Analytics | FINA",
     page_icon="🏦",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 inject_custom_css()
@@ -162,4 +163,15 @@ if selected_page == "Home":
     )
 
 else:
+    top_col1, top_col2 = st.columns([1, 4])
+    with top_col1:
+        st.button(
+            "← Back to Home",
+            key="btn_back_home",
+            width="stretch",
+            on_click=_navigate_to,
+            args=("Home",),
+        )
+    with top_col2:
+        st.caption(f"Current Module: **{selected_page}**  ·  Use the sidebar or Home to switch modules.")
     PAGES[selected_page]()

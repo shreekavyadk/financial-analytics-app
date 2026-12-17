@@ -1,27 +1,29 @@
+# FINA | Indian PSU Bank Analytics
 
-# FINA Template
-
-A lightweight, open-source financial analytics application built using Python and Streamlit.
+An interactive financial analytics application built with Python and Streamlit for **Union Bank of India** (`UNIONBANK.NS`), **State Bank of India** (`SBIN.NS`), **Indian Overseas Bank** (`IOB.NS`), and **Central Bank of India** (`CENTRALBK.NS`).
 
 ## Modules
 
-- Portfolio Analysis
-- GARCH Volatility Modelling
-- Algorithmic Trading
-- Moving Average Analysis
-- Financial Analytics
+- **Bank Screener & Scanner** — Valuation snapshot (`P/B`, `P/E`, `ROE`, Dividend Yield), technical regimes, and relative strength vs. Nifty Bank
+- **Portfolio Analysis** — Equal, Risk Parity, Custom, Max Sharpe, and Min Variance portfolios with drawdown and benchmark tracking
+- **Efficient Frontier & Monte Carlo** — Markowitz frontier simulation, GBM price projections, and VaR / Expected Shortfall (CVaR)
+- **Pairs Trading Lab** — Engle-Granger cointegration tests, spread Z-scores, and mean-reversion backtests
+- **GARCH Modelling** — `GARCH`, `GJR-GARCH`, and `EGARCH` conditional volatility and multi-day forecasts
+- **Algorithmic Trading** — `SMA`, `EMA`, `RSI`, and `MACD` backtests with transaction costs, trade logs, and parameter heatmaps
+- **Moving Averages** — Candlestick/line charts, volume bars, and SMA overlays with custom date ranges
+- **Financial Analytics** — Normalized comparison, rolling volatility, correlation matrix, market beta, and calendar seasonality
 
 ## Data Source
 
-Historical market data is retrieved using Yahoo Finance through the `yfinance` Python library.
+Historical market data and fundamentals are retrieved from Yahoo Finance using `yfinance`. Benchmarks include `Nifty 50` (`^NSEI`) and `Nifty Bank` (`^NSEBANK`).
 
 ## Getting Started
 
 ### 1. Clone the repository
 
 ```bash
-git clone YOUR_REPOSITORY_URL
-cd FINA-Template
+git clone https://github.com/vamsi091000/financial-analytics-app.git
+cd financial-analytics-app
 ```
 
 ### 2. Install dependencies
@@ -35,18 +37,6 @@ pip install -r requirements.txt
 ```bash
 streamlit run app.py
 ```
-
-## Customization
-
-Look for sections marked:
-
-`MAKE CHANGES HERE`
-
-These sections highlight areas where you can experiment with parameters, strategies, calculations and visualizations.
-
-## Contributing
-
-Feel free to fork this repository, experiment with the modules and build your own financial analytics application.
 
 ## Disclaimer
 
