@@ -2,7 +2,7 @@ streamlit
 pandas
 numpy
 plotly
-yfinance
+yfinance>=0.2.58
 arch
 scipy
 statsmodels

@@ -1,4 +1,7 @@
+import time
 from datetime import timedelta
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 import yfinance as yf
@@ -27,35 +30,113 @@ TICKER_TO_LABEL = {
     **{ticker: name for name, ticker in BENCHMARK_OPTIONS.items()},
 }
 
+# Stored snapshots (refreshed by scripts/update_snapshots.py) used when Yahoo
+# blocks or rate-limits the server, which is common on shared cloud IPs.
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+PRICE_DIR = DATA_DIR / "prices"
+FUNDAMENTALS_FILE = DATA_DIR / "fundamentals.csv"
+ALLOW_SNAPSHOT_FALLBACK = True  # the update script sets this to False
+
+PERIOD_DAYS = {"1mo": 31, "3mo": 93, "6mo": 186, "1y": 366, "2y": 731, "5y": 1827, "10y": 3653, "max": None}
+FETCH_ATTEMPTS = 3
+
+
+def _retry(fn, attempts=FETCH_ATTEMPTS, delay=1.5):
+    """Call fn(); retry with growing delay. Re-raises the last error."""
+    last_exc = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:  # yfinance raises several different error types
+            last_exc = exc
+            time.sleep(delay * (i + 1))
+    raise last_exc
+
+
+def _snapshot_path(ticker):
+    return PRICE_DIR / f"{ticker.replace('^', '_')}.csv"
+
+
+def _load_snapshot(ticker):
+    path = _snapshot_path(ticker)
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(path, index_col=0)
+    df.index = pd.to_datetime(df.index, utc=True).tz_convert("Asia/Kolkata")
+    return df.sort_index()
+
+
+def _slice_snapshot(df, period, interval, start, end):
+    """Cut a stored daily snapshot to the requested range and interval."""
+    if df.empty:
+        return df
+    naive = df.index.tz_localize(None).normalize()
+    if start is not None and end is not None:
+        mask = (naive >= pd.Timestamp(start)) & (naive <= pd.Timestamp(end))
+        out = df[mask]
+    else:
+        days = PERIOD_DAYS.get(period)
+        out = df if days is None else df[naive >= naive.max() - pd.Timedelta(days=days)]
+    if interval in ("1wk", "1mo") and not out.empty:
+        rule = "W-FRI" if interval == "1wk" else "ME"
+        agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+        agg = {k: v for k, v in agg.items() if k in out.columns}
+        try:
+            out = out.resample(rule).agg(agg).dropna(subset=["Close"])
+        except ValueError:  # older pandas
+            out = out.resample("M").agg(agg).dropna(subset=["Close"])
+    return out
+
+
+def _fetch_history_live(ticker, period="1y", interval="1d", start=None, end=None):
+    ticker_obj = yf.Ticker(ticker)
+
+    def _call():
+        if start is not None and end is not None:
+            inclusive_end = (end + timedelta(days=1)).isoformat()
+            data = ticker_obj.history(
+                start=start.isoformat(), end=inclusive_end, interval=interval, auto_adjust=True
+            )
+        else:
+            data = ticker_obj.history(period=period, interval=interval, auto_adjust=True)
+        if data is None or data.empty:
+            raise ValueError(f"Empty response for {ticker}")
+        return data
+
+    try:
+        return _retry(_call)
+    except Exception:
+        return pd.DataFrame()
+
 
 def _fetch_history(ticker, period="1y", interval="1d", start=None, end=None):
-    """Fetch OHLCV history from Yahoo Finance for a period or date range."""
-    ticker_obj = yf.Ticker(ticker)
-    if start is not None and end is not None:
-        inclusive_end = (end + timedelta(days=1)).isoformat()
-        return ticker_obj.history(
-            start=start.isoformat(),
-            end=inclusive_end,
-            interval=interval,
-            auto_adjust=True,
-        )
-    return ticker_obj.history(
-        period=period,
-        interval=interval,
-        auto_adjust=True,
-    )
+    """Fetch OHLCV from Yahoo; fall back to the stored snapshot if Yahoo returns nothing."""
+    data = _fetch_history_live(ticker, period, interval, start, end)
+    if not data.empty:
+        data.attrs["source"] = "live"
+        return data
+    if ALLOW_SNAPSHOT_FALLBACK:
+        snap = _slice_snapshot(_load_snapshot(ticker), period, interval, start, end)
+        if not snap.empty:
+            snap.attrs["source"] = "snapshot"
+            return snap
+    return pd.DataFrame()
 
 
-@st.cache_data(ttl=900)
+# Failures raise instead of returning empty results, so st.cache_data never
+# caches a failed fetch (exceptions are not cached).
+@st.cache_data(ttl=900, show_spinner=False)
 def get_stock_data(ticker, period="1y", interval="1d", start=None, end=None):
     """Return historical market data for a single ticker."""
     data = _fetch_history(ticker, period=period, interval=interval, start=start, end=end)
     if data.empty:
-        raise ValueError(f"No data found for {ticker}")
+        raise ValueError(
+            f"No data found for {ticker}: Yahoo Finance returned nothing and no stored snapshot exists."
+        )
     return data
 
 
-@st.cache_data(ttl=900)
+@st.cache_data(ttl=900, show_spinner=False)
 def get_multiple_stock_data(
     tickers,
     period="1y",
@@ -65,28 +146,42 @@ def get_multiple_stock_data(
 ):
     """Return aligned closing prices for multiple tickers."""
     stock_data = {}
+    missing = []
+    snapshot_used = []
 
     for ticker in tickers:
         data = _fetch_history(ticker, period=period, interval="1d", start=start, end=end)
-        if not data.empty:
-            label = TICKER_TO_LABEL.get(ticker, ticker) if use_readable_names else ticker
-            stock_data[label] = data["Close"]
+        if data.empty:
+            missing.append(ticker)
+            continue
+        label = TICKER_TO_LABEL.get(ticker, ticker) if use_readable_names else ticker
+        stock_data[label] = data["Close"]
+        if data.attrs.get("source") == "snapshot":
+            snapshot_used.append(ticker)
 
     if not stock_data:
-        raise ValueError("No market data could be retrieved.")
+        raise ValueError("No market data could be retrieved from Yahoo Finance or stored snapshots.")
 
-    prices = pd.DataFrame(stock_data)
-    return prices.dropna(how="all")
+    prices = pd.DataFrame(stock_data).dropna(how="all")
+    prices.attrs["missing_tickers"] = missing
+    prices.attrs["snapshot_tickers"] = snapshot_used
+    return prices
 
 
-@st.cache_data(ttl=900)
+def show_data_notices(df):
+    """Optional helper: call on a result of get_multiple_stock_data/get_stock_data to surface problems."""
+    attrs = getattr(df, "attrs", {})
+    if attrs.get("missing_tickers"):
+        st.warning("No data could be loaded for: " + ", ".join(attrs["missing_tickers"]))
+    if attrs.get("snapshot_tickers") or attrs.get("source") == "snapshot":
+        st.info("Yahoo Finance was unreachable, so stored snapshot data is shown for some or all tickers.")
+
+
+@st.cache_data(ttl=900, show_spinner=False)
 def _get_fast_and_history_metrics(ticker):
-    """Fetch resilient price, market cap, 52W range, and 1Y beta without quoteSummary."""
+    """Price, market cap, 52W range and 1Y returns. Raises if nothing could be fetched (so it is not cached)."""
     ticker_obj = yf.Ticker(ticker)
-    price = None
-    mcap = None
-    high_52w = None
-    low_52w = None
+    price = mcap = high_52w = low_52w = None
 
     try:
         fi = ticker_obj.fast_info
@@ -97,12 +192,7 @@ def _get_fast_and_history_metrics(ticker):
     except Exception:
         pass
 
-    hist = pd.DataFrame()
-    try:
-        hist = ticker_obj.history(period="1y", interval="1d", auto_adjust=True)
-    except Exception:
-        pass
-
+    hist = _fetch_history(ticker, period="1y", interval="1d")
     if not hist.empty:
         if price is None:
             price = float(hist["Close"].iloc[-1])
@@ -110,6 +200,9 @@ def _get_fast_and_history_metrics(ticker):
             high_52w = float(hist["High"].max())
         if low_52w is None:
             low_52w = float(hist["Low"].min())
+
+    if price is None and hist.empty:
+        raise ValueError(f"No price data for {ticker}")
 
     return {
         "price": float(price) if price is not None else None,
@@ -120,35 +213,50 @@ def _get_fast_and_history_metrics(ticker):
     }
 
 
-def _fetch_ticker_info(ticker):
-    """Fetch Yahoo Finance .info dict; only cache in session_state when populated."""
-    cache = st.session_state.setdefault("_bank_info_cache", {})
-    if ticker in cache:
-        return cache[ticker]
-
-    info = {}
+def _safe_metrics(ticker):
     try:
-        raw = yf.Ticker(ticker).info or {}
-        if any(raw.get(k) is not None for k in ("trailingPE", "priceToBook", "returnOnEquity")):
-            info = raw
-            cache[ticker] = info
+        return _get_fast_and_history_metrics(ticker)
     except Exception:
-        info = {}
-    return info
+        return {"price": None, "mcap": None, "high_52w": None, "low_52w": None, "returns": pd.Series(dtype=float)}
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_info_cached(ticker):
+    """Yahoo .info (quoteSummary). Raises when empty so a failure is never cached."""
+    raw = _retry(lambda: yf.Ticker(ticker).info or {}, attempts=2)
+    if not any(raw.get(k) is not None for k in ("trailingPE", "priceToBook", "returnOnEquity")):
+        raise ValueError(f"Yahoo returned no fundamentals for {ticker}")
+    return raw
+
+
+def _fetch_ticker_info(ticker):
+    try:
+        return _fetch_info_cached(ticker)
+    except Exception:
+        return {}
+
+
+def _load_fundamentals_snapshot():
+    if FUNDAMENTALS_FILE.exists():
+        try:
+            return pd.read_csv(FUNDAMENTALS_FILE).set_index("Bank")
+        except Exception:
+            pass
+    return pd.DataFrame()
 
 
 def get_bank_fundamentals(force_refresh=False):
-    """Fetch valuation and fundamental snapshot with fast_info and 1Y history fallbacks."""
+    """Valuation snapshot; live Yahoo values first, stored snapshot fills any gaps."""
     if force_refresh:
-        st.session_state.pop("_bank_info_cache", None)
+        _fetch_info_cached.clear()
         _get_fast_and_history_metrics.clear()
 
-    bench_returns = _get_fast_and_history_metrics(BENCHMARK_OPTIONS["Nifty 50"])["returns"]
+    bench_returns = _safe_metrics(BENCHMARK_OPTIONS["Nifty 50"])["returns"]
 
     rows = []
     for name, ticker in BANK_OPTIONS.items():
         info = _fetch_ticker_info(ticker)
-        fallback = _get_fast_and_history_metrics(ticker)
+        fallback = _safe_metrics(ticker)
 
         price = info.get("currentPrice") or info.get("regularMarketPrice") or fallback["price"]
         mcap = info.get("marketCap") or fallback["mcap"]
@@ -181,7 +289,24 @@ def get_bank_fundamentals(force_refresh=False):
                 "From 52W High (%)": round(float(dist_high), 2) if dist_high is not None else None,
             }
         )
-    return pd.DataFrame(rows)
+
+    df = pd.DataFrame(rows)
+
+    # Fill gaps (None/NaN) from the stored snapshot so the dashboard is never blank.
+    snap = _load_fundamentals_snapshot() if ALLOW_SNAPSHOT_FALLBACK else pd.DataFrame()
+    filled = False
+    if not snap.empty:
+        for i, row in df.iterrows():
+            if row["Bank"] not in snap.index:
+                continue
+            for col in df.columns:
+                if col in ("Bank", "Ticker") or col not in snap.columns:
+                    continue
+                if pd.isna(row[col]) and not pd.isna(snap.at[row["Bank"], col]):
+                    df.at[i, col] = snap.at[row["Bank"], col]
+                    filled = True
+    df.attrs["filled_from_snapshot"] = filled
+    return df
 
 
 # ============================================================
