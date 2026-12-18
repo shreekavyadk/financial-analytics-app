@@ -14,7 +14,7 @@ def compute_drawdown_series(returns):
 
 
 def compute_performance_metrics(returns, risk_free_rate=DEFAULT_RISK_FREE_RATE):
-    """Compute summary return, volatility, Sharpe ratio, and max drawdown metrics."""
+    """Compute summary return, volatility, Sharpe, Sortino, max drawdown, and win rate."""
     clean = returns.dropna()
     if clean.empty:
         return {
@@ -22,7 +22,9 @@ def compute_performance_metrics(returns, risk_free_rate=DEFAULT_RISK_FREE_RATE):
             "annual_return": 0.0,
             "annual_volatility": 0.0,
             "sharpe_ratio": 0.0,
+            "sortino_ratio": 0.0,
             "max_drawdown": 0.0,
+            "win_rate": 0.0,
         }
 
     wealth, drawdown = compute_drawdown_series(clean)
@@ -41,12 +43,24 @@ def compute_performance_metrics(returns, risk_free_rate=DEFAULT_RISK_FREE_RATE):
         else 0.0
     )
 
+    downside_diff = np.minimum(excess_returns, 0.0)
+    downside_dev = float(np.sqrt(np.mean(downside_diff ** 2)))
+    sortino_ratio = (
+        (excess_returns.mean() / downside_dev) * np.sqrt(TRADING_DAYS_PER_YEAR)
+        if downside_dev > 0 and not np.isnan(downside_dev)
+        else 0.0
+    )
+
+    win_rate = float((clean > 0).mean() * 100.0)
+
     return {
         "total_return": float(total_return),
         "annual_return": float(annual_return),
         "annual_volatility": float(annual_volatility),
         "sharpe_ratio": float(sharpe_ratio),
+        "sortino_ratio": float(sortino_ratio),
         "max_drawdown": float(drawdown.min()),
+        "win_rate": win_rate,
     }
 
 

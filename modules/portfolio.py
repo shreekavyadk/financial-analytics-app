@@ -5,7 +5,7 @@ import plotly.graph_objects as go
 from scipy.optimize import minimize
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
+from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_bank_fundamentals, get_multiple_stock_data
 from utils.metrics import (
     DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
@@ -17,6 +17,10 @@ from utils.ui import (
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_extra_metrics,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
@@ -88,7 +92,7 @@ def _resolve_weights(columns, returns, weight_mode):
     return _optimize_weights(returns, weight_mode)
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Portfolio Analysis",
         "Construct custom or optimized PSU bank portfolios with drawdown, Sharpe ratio, and benchmark tracking.",
@@ -190,6 +194,54 @@ def render():
                 )
                 beta_val = compute_beta(portfolio_returns, benchmark_returns)
 
+        if persona == "Quant analyst":
+            weight_str = ", ".join(f"{col}: {w*100:.1f}%" for col, w in zip(prices.columns, weights))
+            render_quant_params(
+                persona,
+                {
+                    "Weighting Method": weight_mode,
+                    "Benchmark": benchmark_choice,
+                    "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
+                    "Trading Days / Yr": TRADING_DAYS_PER_YEAR,
+                    "Observations": len(returns),
+                    "Weights": weight_str,
+                },
+            )
+
+        if persona == "Retail investor":
+            val_text = f"{len(prices.columns)} PSU banks diversified"
+            try:
+                fdf = get_bank_fundamentals()
+                sub_f = fdf[fdf["Bank"].isin(prices.columns)].dropna(subset=["Price / Book"])
+                if not sub_f.empty:
+                    avg_pb = sub_f["Price / Book"].mean()
+                    val_text = f"Avg P/B {avg_pb:.2f}x across {len(sub_f)} banks"
+            except Exception:
+                pass
+
+            trend_text = (
+                f"Up {metrics['total_return']:.1f}% over period"
+                if metrics["total_return"] >= 0
+                else f"Down {metrics['total_return']:.1f}% over period"
+            )
+            vol = metrics["annual_volatility"]
+            risk_text = (
+                f"Low–Moderate ({vol:.1f}% vol, {metrics['max_drawdown']:.1f}% max DD)"
+                if vol < 22
+                else (
+                    f"Moderate ({vol:.1f}% vol, {metrics['max_drawdown']:.1f}% max DD)"
+                    if vol < 32
+                    else f"High ({vol:.1f}% vol, {metrics['max_drawdown']:.1f}% max DD)"
+                )
+            )
+            render_retail_verdict(
+                persona,
+                valuation=val_text,
+                trend=trend_text,
+                risk=risk_text,
+                summary=f"Using {weight_mode}, Sharpe ratio is {metrics['sharpe_ratio']:.2f}. Expand Advanced for drawdown curves, per-bank metrics, and CSV export.",
+            )
+
         kpi_cols = st.columns(6 if benchmark_choice != "None" else 5)
         kpi_cols[0].metric("Cumulative Return", f"{metrics['total_return']:.2f}%")
         kpi_cols[1].metric("Annualized Return", f"{metrics['annual_return']:.2f}%")
@@ -202,66 +254,121 @@ def render():
                 f"{beta_val:.2f}" if not np.isnan(beta_val) else "N/A",
             )
 
+        if persona == "Quant analyst":
+            render_quant_extra_metrics(persona, metrics)
+
+        render_student_box(
+            persona,
+            "Sharpe Ratio measures excess return per unit of total risk (higher is better). Max Drawdown shows the steepest peak-to-trough drop, and Beta shows sensitivity to the benchmark.",
+        )
+
+        fig_growth = go.Figure()
+        fig_growth.add_trace(
+            go.Scatter(
+                x=cumulative_returns.index,
+                y=cumulative_returns,
+                name="PSU Bank Portfolio",
+                line=dict(width=2.5),
+            )
+        )
+        if benchmark_wealth is not None:
+            fig_growth.add_trace(
+                go.Scatter(
+                    x=benchmark_wealth.index,
+                    y=benchmark_wealth,
+                    name=benchmark_choice,
+                    line=dict(width=2, dash="dash"),
+                )
+            )
+        style_plotly_figure(
+            fig_growth,
+            title="Growth of 1 Unit of Capital",
+            xaxis_title="Date",
+            yaxis_title="Portfolio Value",
+            height=440,
+        )
+
+        fig_dd = go.Figure()
+        fig_dd.add_trace(
+            go.Scatter(
+                x=drawdown.index,
+                y=drawdown,
+                name="Drawdown (%)",
+                fill="tozeroy",
+                line=dict(color="#FB7185", width=1.8),
+                fillcolor="rgba(251, 113, 133, 0.2)",
+            )
+        )
+        style_plotly_figure(
+            fig_dd,
+            title="Portfolio Drawdown (%)",
+            xaxis_title="Date",
+            yaxis_title="Drawdown (%)",
+            height=300,
+        )
+
+        allocation = pd.DataFrame(
+            {
+                "Bank": prices.columns,
+                "Weight (%)": np.round(weights * 100, 2),
+            }
+        )
+        bank_rows = []
+        for bank_name, w in zip(prices.columns, weights):
+            bank_metrics = compute_performance_metrics(returns[bank_name])
+            row_item = {
+                "Bank": bank_name,
+                "Weight (%)": round(w * 100, 2),
+                "Total Return (%)": round(bank_metrics["total_return"], 2),
+                "Ann. Volatility (%)": round(bank_metrics["annual_volatility"], 2),
+                "Sharpe Ratio": round(bank_metrics["sharpe_ratio"], 2),
+                "Max Drawdown (%)": round(bank_metrics["max_drawdown"], 2),
+            }
+            if persona == "Quant analyst":
+                row_item["Sortino Ratio"] = round(bank_metrics["sortino_ratio"], 2)
+                row_item["Win Rate (%)"] = round(bank_metrics["win_rate"], 1)
+            bank_rows.append(row_item)
+        breakdown_df = pd.DataFrame(bank_rows).set_index("Bank")
+        export_df = pd.DataFrame(
+            {
+                "Portfolio_Value": cumulative_returns,
+                "Daily_Return": portfolio_returns,
+                "Drawdown_Pct": drawdown,
+            }
+        )
+
+        if persona == "Retail investor":
+            st.plotly_chart(fig_growth, width="stretch")
+            with st.expander("Advanced: Drawdown, Bank Breakdown & Data Export", expanded=False):
+                st.plotly_chart(fig_dd, width="stretch")
+                st.subheader("Portfolio Allocation & Individual Bank Metrics")
+                st.dataframe(breakdown_df, width="stretch")
+                render_download_button(
+                    export_df,
+                    "psu_bank_portfolio_performance.csv",
+                    label="Download Portfolio Performance CSV",
+                    key="dl_portfolio",
+                )
+            return
+
         tab_perf, tab_alloc, tab_data = st.tabs(
             ["Cumulative Performance & Drawdown", "Allocation & Bank Breakdown", "Data & Export"]
         )
 
         with tab_perf:
-            fig_growth = go.Figure()
-            fig_growth.add_trace(
-                go.Scatter(
-                    x=cumulative_returns.index,
-                    y=cumulative_returns,
-                    name="PSU Bank Portfolio",
-                    line=dict(width=2.5),
-                )
-            )
-            if benchmark_wealth is not None:
-                fig_growth.add_trace(
-                    go.Scatter(
-                        x=benchmark_wealth.index,
-                        y=benchmark_wealth,
-                        name=benchmark_choice,
-                        line=dict(width=2, dash="dash"),
-                    )
-                )
-            style_plotly_figure(
-                fig_growth,
-                title="Growth of 1 Unit of Capital",
-                xaxis_title="Date",
-                yaxis_title="Portfolio Value",
-                height=440,
-            )
             st.plotly_chart(fig_growth, width="stretch")
-
-            fig_dd = go.Figure()
-            fig_dd.add_trace(
-                go.Scatter(
-                    x=drawdown.index,
-                    y=drawdown,
-                    name="Drawdown (%)",
-                    fill="tozeroy",
-                    line=dict(color="#FB7185", width=1.8),
-                    fillcolor="rgba(251, 113, 133, 0.2)",
-                )
-            )
-            style_plotly_figure(
-                fig_dd,
-                title="Portfolio Drawdown (%)",
-                xaxis_title="Date",
-                yaxis_title="Drawdown (%)",
-                height=300,
+            render_student_box(
+                persona,
+                "This line tracks how ₹1 invested at the start would grow over time, compared against the benchmark index.",
             )
             st.plotly_chart(fig_dd, width="stretch")
+            render_student_box(
+                persona,
+                "Drawdown shows how far the portfolio fell from its previous highest peak—useful for judging how painful a downturn would feel.",
+            )
 
         with tab_alloc:
             left_col, right_col = st.columns([1, 1.3])
-            allocation = pd.DataFrame(
-                {
-                    "Bank": prices.columns,
-                    "Weight (%)": np.round(weights * 100, 2),
-                }
-            )
             with left_col:
                 fig_alloc = px.pie(
                     allocation,
@@ -274,31 +381,14 @@ def render():
                 st.plotly_chart(fig_alloc, width="stretch")
 
             with right_col:
-                bank_rows = []
-                for bank_name, w in zip(prices.columns, weights):
-                    bank_metrics = compute_performance_metrics(returns[bank_name])
-                    bank_rows.append(
-                        {
-                            "Bank": bank_name,
-                            "Weight (%)": round(w * 100, 2),
-                            "Total Return (%)": round(bank_metrics["total_return"], 2),
-                            "Ann. Volatility (%)": round(bank_metrics["annual_volatility"], 2),
-                            "Sharpe Ratio": round(bank_metrics["sharpe_ratio"], 2),
-                            "Max Drawdown (%)": round(bank_metrics["max_drawdown"], 2),
-                        }
-                    )
-                breakdown_df = pd.DataFrame(bank_rows).set_index("Bank")
                 st.subheader("Individual Bank Metrics")
                 st.dataframe(breakdown_df, width="stretch")
+            render_student_box(
+                persona,
+                "Diversifying across multiple banks using Risk Parity or Minimum Variance lowers portfolio volatility compared with holding the riskiest bank alone.",
+            )
 
         with tab_data:
-            export_df = pd.DataFrame(
-                {
-                    "Portfolio_Value": cumulative_returns,
-                    "Daily_Return": portfolio_returns,
-                    "Drawdown_Pct": drawdown,
-                }
-            )
             st.dataframe(export_df.tail(30), width="stretch")
             render_download_button(
                 export_df,

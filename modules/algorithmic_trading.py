@@ -7,6 +7,7 @@ import streamlit as st
 
 from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_stock_data
 from utils.metrics import (
+    DEFAULT_RISK_FREE_RATE,
     compute_drawdown_series,
     compute_macd,
     compute_performance_metrics,
@@ -17,6 +18,10 @@ from utils.ui import (
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_extra_metrics,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
@@ -72,7 +77,7 @@ def _compute_strategy_signals(df, strategy, params):
     return df
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Algorithmic Trading",
         "Backtest rule-based trading strategies with transaction costs, drawdown, Sharpe ratio, and trade logs.",
@@ -207,6 +212,29 @@ def render():
             else 0.0
         )
 
+        if persona == "Quant analyst":
+            q_params = {
+                "Bank / Ticker": f"{selected_bank} ({ticker})",
+                "Strategy": strategy,
+                "Cost (one-way)": f"{cost_bps} bps",
+                "Execution Lag": "1 bar (no look-ahead)",
+                "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
+                "Observations": len(df),
+            }
+            for pk, pv in params.items():
+                q_params[pk] = pv
+            render_quant_params(persona, q_params)
+
+        if persona == "Retail investor":
+            cur_sig = "In Position (BUY)" if int(df["Signal"].iloc[-1]) == 1 else "Flat (OUT)"
+            render_retail_verdict(
+                persona,
+                valuation=f"Strategy vs B&H: {strat_metrics['total_return'] - bh_metrics['total_return']:+.1f}%",
+                trend=f"Latest Signal: {cur_sig}",
+                risk=f"Max Drawdown {strat_metrics['max_drawdown']:.1f}% ({strat_metrics['annual_volatility']:.1f}% vol)",
+                summary=f"{strategy} logged {n_trades} signal changes with {win_rate:.0f}% trade win rate. Expand Advanced for trade log and parameter heatmap.",
+            )
+
         kpi_cols = st.columns(5)
         kpi_cols[0].metric(
             "Strategy Return",
@@ -217,6 +245,13 @@ def render():
         kpi_cols[2].metric("Strategy Sharpe", f"{strat_metrics['sharpe_ratio']:.2f}")
         kpi_cols[3].metric("Strategy Max Drawdown", f"{strat_metrics['max_drawdown']:.2f}%")
         kpi_cols[4].metric("Trades / Win Rate", f"{n_trades} / {win_rate:.0f}%")
+
+        if persona == "Quant analyst":
+            render_quant_extra_metrics(
+                persona,
+                strat_metrics,
+                extra_items=[("Trade Win Rate", f"{win_rate:.1f}%"), ("Trades", str(n_trades))],
+            )
 
         tab_signals, tab_perf, tab_trades, tab_heatmap = st.tabs(
             ["Signals & Price Chart", "Equity Curve & Drawdown", "Trade Log & Export", "Parameter Heatmap"]
@@ -321,6 +356,10 @@ def render():
                 height=560,
             )
             st.plotly_chart(fig, width="stretch")
+            render_student_box(
+                persona,
+                "Green upward triangles mark simulated entry signals and red downward triangles mark exits. Signals execute on the next trading bar so there is no look-ahead bias.",
+            )
 
         with tab_perf:
             perf_fig = go.Figure()
@@ -394,6 +433,10 @@ def render():
                 height=310,
             )
             st.plotly_chart(dd_fig, width="stretch")
+            render_student_box(
+                persona,
+                "Compare the green strategy curve against Buy & Hold. A good rule-based strategy either captures similar gains or sharply reduces drawdown during market sell-offs.",
+            )
 
         with tab_trades:
             trades_df = df[df["Position_Change"] != 0][["Close", "Position_Change"]].copy()
@@ -501,9 +544,15 @@ def render():
             else:
                 st.info("Parameter grid heatmap is available for SMA Crossover, EMA Crossover, and RSI Mean Reversion.")
 
-        st.caption(
-            "Backtest executes on the bar following signal generation (no look-ahead bias) with configurable one-way transaction costs."
-        )
+            render_student_box(
+                persona,
+                "The parameter heatmap checks whether good backtest results appear across a broad cluster of neighboring settings (robust) rather than a single isolated cell (overfit).",
+            )
+
+        if persona != "Bank analyst":
+            st.caption(
+                "Backtest executes on the bar following signal generation (no look-ahead bias) with configurable one-way transaction costs."
+            )
 
     except Exception as e:
         st.error(f"Unable to run strategy: {e}")

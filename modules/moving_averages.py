@@ -4,17 +4,22 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, get_stock_data
+from utils.data import BANK_OPTIONS, get_bank_fundamentals, get_stock_data
+from utils.metrics import DEFAULT_RISK_FREE_RATE, TRADING_DAYS_PER_YEAR, compute_performance_metrics
 from utils.ui import (
     COLOR_PALETTE,
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_extra_metrics,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Moving Average Analysis",
         "Inspect candlestick price action, volume, and Simple Moving Average trends.",
@@ -107,6 +112,62 @@ def render():
     latest_close = float(df["Close"].iloc[-1])
     prev_close = float(df["Close"].iloc[-2]) if len(df) > 1 else latest_close
     daily_change_pct = ((latest_close / prev_close) - 1.0) * 100.0 if prev_close else 0.0
+    returns = df["Close"].pct_change().dropna()
+    perf = compute_performance_metrics(returns)
+
+    if persona == "Quant analyst":
+        render_quant_params(
+            persona,
+            {
+                "Bank / Ticker": f"{selected_stock} ({ticker})",
+                "Period / Interval": f"{start_date} to {end_date} ({interval})" if start_date else f"{period} ({interval})",
+                "SMA Windows": ", ".join(str(s) for s in selected_smas) if selected_smas else "None",
+                "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
+                "Observations": len(df),
+            },
+        )
+        render_quant_extra_metrics(persona, perf)
+
+    if persona == "Retail investor":
+        above_count = sum(
+            1 for s in selected_smas if pd.notna(df[f"SMA_{s}"].iloc[-1]) and latest_close >= df[f"SMA_{s}"].iloc[-1]
+        )
+        valid_smas = sum(1 for s in selected_smas if pd.notna(df[f"SMA_{s}"].iloc[-1]))
+        if valid_smas == 0:
+            trend_verdict = "Neutral (insufficient SMA history)"
+        elif above_count == valid_smas:
+            trend_verdict = f"Bullish (above all {valid_smas} SMAs)"
+        elif above_count == 0:
+            trend_verdict = f"Bearish (below all {valid_smas} SMAs)"
+        else:
+            trend_verdict = f"Mixed ({above_count}/{valid_smas} SMAs bullish)"
+
+        ann_vol = perf["annual_volatility"]
+        risk_verdict = (
+            f"Low ({ann_vol:.1f}% vol)"
+            if ann_vol < 22
+            else (f"Moderate ({ann_vol:.1f}% vol)" if ann_vol < 35 else f"High ({ann_vol:.1f}% vol)")
+        )
+
+        val_verdict = "Check Bank Screener"
+        try:
+            fdf = get_bank_fundamentals()
+            row = fdf[fdf["Bank"] == selected_stock]
+            if not row.empty:
+                pb = row["Price / Book"].iloc[0]
+                pe = row["Trailing P/E"].iloc[0]
+                if pd.notna(pb) and pd.notna(pe):
+                    val_verdict = f"P/B {pb:.2f}x | P/E {pe:.1f}x"
+        except Exception:
+            pass
+
+        render_retail_verdict(
+            persona,
+            valuation=val_verdict,
+            trend=trend_verdict,
+            risk=risk_verdict,
+            summary=f"{selected_stock} closed at ₹{latest_close:,.2f} ({daily_change_pct:+.2f}% 1D). Expand Advanced below for SMA levels and raw historical data.",
+        )
 
     kpi_cols = st.columns(4)
     kpi_cols[0].metric(
@@ -193,36 +254,60 @@ def render():
     fig.update_yaxes(title_text="Volume", row=2, col=1)
 
     st.plotly_chart(fig, width="stretch")
+    render_student_box(
+        persona,
+        "A Simple Moving Average (SMA) smooths daily price noise by averaging the last N closing prices. "
+        "When price trades above an SMA—or a shorter SMA crosses above a longer SMA—it signals upward trend momentum; volume bars below show trading conviction.",
+    )
 
     # ============================================================
     # ########## END CUSTOMIZATION ZONE ##########
     # ============================================================
 
+    sma_rows = []
+    for sma in selected_smas:
+        val = df[f"SMA_{sma}"].iloc[-1]
+        if pd.isna(val):
+            sma_rows.append(
+                {
+                    "Indicator": f"SMA {sma}",
+                    "Value (₹)": "Insufficient data",
+                    "Distance vs Close (%)": "N/A",
+                    "Signal": "N/A",
+                }
+            )
+        else:
+            dist_pct = ((latest_close / val) - 1.0) * 100.0
+            sma_rows.append(
+                {
+                    "Indicator": f"SMA {sma}",
+                    "Value (₹)": round(float(val), 2),
+                    "Distance vs Close (%)": round(float(dist_pct), 2),
+                    "Signal": "Above SMA" if latest_close >= val else "Below SMA",
+                }
+            )
+
+    if persona == "Retail investor":
+        with st.expander("Advanced: SMA Snapshot & Historical Data", expanded=False):
+            if sma_rows:
+                st.subheader("Latest SMA Snapshot")
+                st.dataframe(pd.DataFrame(sma_rows).set_index("Indicator"), width="stretch")
+            st.dataframe(df.tail(30).round(2), width="stretch")
+            render_download_button(
+                df,
+                f"{ticker}_moving_averages.csv",
+                label="Download Price & SMA CSV",
+                key="dl_ma",
+            )
+        return
+
     if selected_smas:
         st.subheader("Latest SMA Snapshot")
-        sma_rows = []
-        for sma in selected_smas:
-            val = df[f"SMA_{sma}"].iloc[-1]
-            if pd.isna(val):
-                sma_rows.append(
-                    {
-                        "Indicator": f"SMA {sma}",
-                        "Value (₹)": "Insufficient data",
-                        "Distance vs Close (%)": "N/A",
-                        "Signal": "N/A",
-                    }
-                )
-            else:
-                dist_pct = ((latest_close / val) - 1.0) * 100.0
-                sma_rows.append(
-                    {
-                        "Indicator": f"SMA {sma}",
-                        "Value (₹)": round(float(val), 2),
-                        "Distance vs Close (%)": round(float(dist_pct), 2),
-                        "Signal": "Above SMA" if latest_close >= val else "Below SMA",
-                    }
-                )
         st.dataframe(pd.DataFrame(sma_rows).set_index("Indicator"), width="stretch")
+        render_student_box(
+            persona,
+            "Distance vs Close (%) tells you how stretched the stock is above or below each moving average. Large positive gaps can indicate strong momentum—or short-term overextension.",
+        )
 
     with st.expander("View & Export Historical Data"):
         st.dataframe(df.tail(30).round(2), width="stretch")

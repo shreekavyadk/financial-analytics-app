@@ -1,4 +1,4 @@
-# FINA | Indian PSU Bank Analytics
+# Bank Lens | Indian PSU Bank Analytics
 
 An interactive financial analytics application built with Python and Streamlit for **Union Bank of India** (`UNIONBANK.NS`), **State Bank of India** (`SBIN.NS`), **Indian Overseas Bank** (`IOB.NS`), and **Central Bank of India** (`CENTRALBK.NS`).
 

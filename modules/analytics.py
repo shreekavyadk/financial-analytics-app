@@ -4,8 +4,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
+from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_bank_fundamentals, get_multiple_stock_data
 from utils.metrics import (
+    DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
     compute_beta,
     compute_performance_metrics,
@@ -14,11 +15,14 @@ from utils.ui import (
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Financial Analytics",
         "Compare normalized performance, return distributions, rolling volatility, correlations, and market beta.",
@@ -78,6 +82,96 @@ def render():
         bank_cols = [c for c in prices.columns if c in BANK_OPTIONS]
         normalized = (prices / prices.iloc[0]) * 100.0
 
+        if persona == "Quant analyst":
+            render_quant_params(
+                persona,
+                {
+                    "Selected Banks": ", ".join(bank_cols),
+                    "Benchmark": benchmark_choice,
+                    "Rolling Vol Window": "21 trading days",
+                    "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
+                    "Observations": len(returns),
+                },
+            )
+
+        bench_series = returns[benchmark_choice] if benchmark_choice in returns.columns else None
+        stat_rows = []
+        for bank_name in bank_cols:
+            r = returns[bank_name]
+            m = compute_performance_metrics(r)
+            beta_val = compute_beta(r, bench_series) if bench_series is not None else np.nan
+            var_95 = np.percentile(r * 100.0, 5)
+            row_stat = {
+                "Bank": bank_name,
+                "Total Return (%)": round(m["total_return"], 2),
+                "Ann. Return (%)": round(m["annual_return"], 2),
+                "Ann. Volatility (%)": round(m["annual_volatility"], 2),
+                "Sharpe": round(m["sharpe_ratio"], 2),
+                "Max Drawdown (%)": round(m["max_drawdown"], 2),
+                "VaR 95% (Daily %)": round(var_95, 2),
+                "Skewness": round(float(r.skew()), 2),
+                "Kurtosis": round(float(r.kurtosis()), 2),
+                "Beta": round(beta_val, 2) if not np.isnan(beta_val) else None,
+            }
+            if persona == "Quant analyst":
+                row_stat["Sortino"] = round(m["sortino_ratio"], 2)
+                row_stat["Win Rate (%)"] = round(m["win_rate"], 1)
+            stat_rows.append(row_stat)
+        stats_df = pd.DataFrame(stat_rows).set_index("Bank")
+
+        if persona == "Retail investor":
+            best_bank = stats_df["Total Return (%)"].idxmax()
+            best_ret = stats_df.loc[best_bank, "Total Return (%)"]
+            avg_vol = stats_df["Ann. Volatility (%)"].mean()
+            val_text = "See Bank Screener for P/B & P/E"
+            try:
+                fdf = get_bank_fundamentals()
+                sub = fdf[fdf["Bank"].isin(bank_cols)].dropna(subset=["Price / Book"])
+                if not sub.empty:
+                    val_text = f"Avg P/B {sub['Price / Book'].mean():.2f}x"
+            except Exception:
+                pass
+            render_retail_verdict(
+                persona,
+                valuation=val_text,
+                trend=f"Leader: {best_bank} ({best_ret:+.1f}%)",
+                risk=f"Avg Volatility {avg_vol:.1f}%",
+                summary="Normalized growth is shown below. Expand Advanced for volatility, correlation matrix, risk statistics, and seasonality.",
+            )
+
+        fig_norm = go.Figure()
+        for col_name in normalized.columns:
+            is_bench = col_name == benchmark_choice
+            fig_norm.add_trace(
+                go.Scatter(
+                    x=normalized.index,
+                    y=normalized[col_name],
+                    name=col_name,
+                    line=dict(
+                        width=2 if is_bench else 2.3,
+                        dash="dash" if is_bench else "solid",
+                    ),
+                )
+            )
+        style_plotly_figure(
+            fig_norm,
+            title="Normalized Price Performance (Base = 100)",
+            xaxis_title="Date",
+            yaxis_title="Indexed Price (Base 100)",
+            height=480,
+        )
+
+        if persona == "Retail investor":
+            st.plotly_chart(fig_norm, width="stretch")
+            summary_cols = st.columns(len(bank_cols))
+            for ui_col, bank_name in zip(summary_cols, bank_cols):
+                m = compute_performance_metrics(returns[bank_name])
+                ui_col.metric(bank_name, f"₹{prices[bank_name].iloc[-1]:,.2f}", f"{m['total_return']:+.2f}%")
+            with st.expander("Advanced: Risk Statistics, Correlation & Data Export", expanded=False):
+                st.dataframe(stats_df, width="stretch")
+                render_download_button(prices, "psu_bank_historical_prices.csv", "Download Historical Prices CSV", key="dl_analytics")
+            return
+
         tab_norm, tab_vol, tab_corr, tab_season, tab_data = st.tabs(
             [
                 "Normalized Performance",
@@ -89,28 +183,11 @@ def render():
         )
 
         with tab_norm:
-            fig_norm = go.Figure()
-            for col_name in normalized.columns:
-                is_bench = col_name == benchmark_choice
-                fig_norm.add_trace(
-                    go.Scatter(
-                        x=normalized.index,
-                        y=normalized[col_name],
-                        name=col_name,
-                        line=dict(
-                            width=2 if is_bench else 2.3,
-                            dash="dash" if is_bench else "solid",
-                        ),
-                    )
-                )
-            style_plotly_figure(
-                fig_norm,
-                title="Normalized Price Performance (Base = 100)",
-                xaxis_title="Date",
-                yaxis_title="Indexed Price (Base 100)",
-                height=480,
-            )
             st.plotly_chart(fig_norm, width="stretch")
+            render_student_box(
+                persona,
+                "Rebasing every bank to 100 on the first day lets you compare percentage growth fairly—regardless of whether a share costs ₹30 or ₹1,000.",
+            )
 
             summary_cols = st.columns(len(bank_cols))
             for ui_col, bank_name in zip(summary_cols, bank_cols):
@@ -177,6 +254,11 @@ def render():
                 fig_hist.update_layout(hovermode="closest")
                 st.plotly_chart(fig_hist, width="stretch")
 
+            render_student_box(
+                persona,
+                "Volatility spikes during market stress or earnings surprises (volatility clustering). The histogram shows how wide daily swings are and whether extreme negative days occur ('fat tails').",
+            )
+
         with tab_corr:
             correlation = returns.corr()
             fig_corr = px.imshow(
@@ -194,30 +276,17 @@ def render():
             fig_corr.update_layout(hovermode="closest")
             st.plotly_chart(fig_corr, width="stretch")
 
+            render_student_box(
+                persona,
+                "Correlation ranges from -1 to +1. Values close to +1 mean two banks usually move together—limiting diversification benefits compared with combining less correlated assets.",
+            )
+
             st.subheader("Return & Risk Statistics")
-            bench_series = returns[benchmark_choice] if benchmark_choice in returns.columns else None
-            stat_rows = []
-            for bank_name in bank_cols:
-                r = returns[bank_name]
-                m = compute_performance_metrics(r)
-                beta_val = compute_beta(r, bench_series) if bench_series is not None else np.nan
-                var_95 = np.percentile(r * 100.0, 5)
-                stat_rows.append(
-                    {
-                        "Bank": bank_name,
-                        "Total Return (%)": round(m["total_return"], 2),
-                        "Ann. Return (%)": round(m["annual_return"], 2),
-                        "Ann. Volatility (%)": round(m["annual_volatility"], 2),
-                        "Sharpe": round(m["sharpe_ratio"], 2),
-                        "Max Drawdown (%)": round(m["max_drawdown"], 2),
-                        "VaR 95% (Daily %)": round(var_95, 2),
-                        "Skewness": round(float(r.skew()), 2),
-                        "Kurtosis": round(float(r.kurtosis()), 2),
-                        "Beta": round(beta_val, 2) if not np.isnan(beta_val) else None,
-                    }
-                )
-            stats_df = pd.DataFrame(stat_rows).set_index("Bank")
             st.dataframe(stats_df, width="stretch")
+            render_student_box(
+                persona,
+                "VaR 95% estimates a bad-day loss threshold (exceeded ~5% of days). Negative skewness or high kurtosis (>3) warns of occasional sharp drops.",
+            )
 
         with tab_season:
             cal_bank = st.selectbox("Select Bank for Calendar Analysis", bank_cols, key="cal_bank")
@@ -293,6 +362,11 @@ def render():
                 extremes_df = pd.concat([best_5, worst_5])
                 extremes_df.index = extremes_df.index.strftime("%Y-%m-%d")
                 st.dataframe(extremes_df, width="stretch")
+
+            render_student_box(
+                persona,
+                "Seasonality charts highlight whether certain calendar months or weekdays historically tended to be stronger or weaker—though past calendar patterns are never guaranteed to repeat.",
+            )
 
         with tab_data:
             st.subheader("Price Descriptive Statistics")

@@ -6,11 +6,19 @@ from scipy.optimize import minimize
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, get_multiple_stock_data
-from utils.metrics import DEFAULT_RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
+from utils.metrics import (
+    DEFAULT_RISK_FREE_RATE,
+    TRADING_DAYS_PER_YEAR,
+    compute_performance_metrics,
+)
 from utils.ui import (
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_extra_metrics,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
@@ -46,7 +54,7 @@ def _simulate_gbm_paths(daily_returns, horizon_days, n_sims, seed=42):
     return np.exp(log_paths) * 100.0  # Start at Base = 100
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Efficient Frontier & Monte Carlo Lab",
         "Explore Markowitz risk-return trade-offs, Risk Parity weights, Monte Carlo projections, and VaR / CVaR.",
@@ -107,6 +115,32 @@ def render():
             "Equal Weight": (w_equal, "#F472B6", "circle"),
         }
 
+        if persona == "Quant analyst":
+            render_quant_params(
+                persona,
+                {
+                    "Banks": ", ".join(prices.columns),
+                    "Simulated Portfolios": n_portfolios,
+                    "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
+                    "Trading Days / Yr": TRADING_DAYS_PER_YEAR,
+                    "Observations": len(returns),
+                    "Optimizer": "SLSQP (long-only, sum=1)",
+                },
+            )
+            max_sharpe_perf = compute_performance_metrics(returns.dot(w_max_sharpe))
+            render_quant_extra_metrics(persona, max_sharpe_perf)
+
+        if persona == "Retail investor":
+            r_ms, v_ms, s_ms = _portfolio_stats(w_max_sharpe, mean_ann, cov_ann)
+            r_mv, v_mv, _ = _portfolio_stats(w_min_var, mean_ann, cov_ann)
+            render_retail_verdict(
+                persona,
+                valuation=f"{len(prices.columns)} banks combined",
+                trend=f"Best historical mix (Max Sharpe): {r_ms * 100:.1f}% ann. return",
+                risk=f"Vol range {v_mv * 100:.1f}% (Min Var) to {v_ms * 100:.1f}% (Max Sharpe)",
+                summary="Compare optimal risk-return mixes below and expand Advanced for Monte Carlo projections and VaR / CVaR tables.",
+            )
+
         tab_ef, tab_mc, tab_var = st.tabs(
             ["Efficient Frontier & Allocations", "Monte Carlo Price Projection", "VaR & Expected Shortfall (CVaR)"]
         )
@@ -151,6 +185,11 @@ def render():
                     "Ann. Volatility (%)": round(v * 100.0, 2),
                     "Sharpe Ratio": round(s, 2),
                 }
+                if persona == "Quant analyst":
+                    p_m = compute_performance_metrics(returns.dot(w))
+                    row["Sortino Ratio"] = round(p_m["sortino_ratio"], 2)
+                    row["Max Drawdown (%)"] = round(p_m["max_drawdown"], 2)
+                    row["Win Rate (%)"] = round(p_m["win_rate"], 1)
                 for bank_col, wt in zip(prices.columns, w):
                     row[f"{bank_col} (%)"] = round(wt * 100.0, 1)
                 summary_rows.append(row)
@@ -164,9 +203,17 @@ def render():
             )
             fig_ef.update_layout(hovermode="closest")
             st.plotly_chart(fig_ef, width="stretch")
+            render_student_box(
+                persona,
+                "Each dot is a random portfolio weight combination. Moving up gives higher expected return; moving left reduces volatility. The Efficient Frontier is the top-left boundary offering the best return for each level of risk.",
+            )
 
             summary_df = pd.DataFrame(summary_rows).set_index("Strategy")
             st.dataframe(summary_df, width="stretch")
+            render_student_box(
+                persona,
+                "Max Sharpe finds the highest risk-adjusted return; Min Variance minimizes total volatility; Risk Parity balances risk equally across banks.",
+            )
 
         with tab_mc:
             mc_c1, mc_c2, mc_c3 = st.columns(3)
@@ -244,6 +291,10 @@ def render():
                 height=430,
             )
             st.plotly_chart(fig_mc, width="stretch")
+            render_student_box(
+                persona,
+                "Monte Carlo simulates hundreds of possible future paths using historical drift and volatility. The shaded bands show the likely range (25th–75th and 5th–95th percentiles) rather than one single point forecast.",
+            )
 
         with tab_var:
             var_rows = []
@@ -257,19 +308,28 @@ def render():
                 var99 = float(np.percentile(r_pct, 1))
                 cvar95 = float(r_pct[r_pct <= var95].mean())
                 cvar99 = float(r_pct[r_pct <= var99].mean())
-                var_rows.append(
-                    {
-                        "Asset / Portfolio": name,
-                        "Daily VaR 95% (%)": round(var95, 2),
-                        "Daily CVaR 95% (%)": round(cvar95, 2),
-                        "Daily VaR 99% (%)": round(var99, 2),
-                        "Daily CVaR 99% (%)": round(cvar99, 2),
-                        "Worst Day (%)": round(float(r_pct.min()), 2),
-                        "Best Day (%)": round(float(r_pct.max()), 2),
-                    }
-                )
+                row_v = {
+                    "Asset / Portfolio": name,
+                    "Daily VaR 95% (%)": round(var95, 2),
+                    "Daily CVaR 95% (%)": round(cvar95, 2),
+                    "Daily VaR 99% (%)": round(var99, 2),
+                    "Daily CVaR 99% (%)": round(cvar99, 2),
+                    "Worst Day (%)": round(float(r_pct.min()), 2),
+                    "Best Day (%)": round(float(r_pct.max()), 2),
+                }
+                if persona == "Quant analyst":
+                    m_v = compute_performance_metrics(r_series)
+                    row_v["Sharpe"] = round(m_v["sharpe_ratio"], 2)
+                    row_v["Sortino"] = round(m_v["sortino_ratio"], 2)
+                    row_v["Max DD (%)"] = round(m_v["max_drawdown"], 2)
+                    row_v["Win Rate (%)"] = round(m_v["win_rate"], 1)
+                var_rows.append(row_v)
             var_df = pd.DataFrame(var_rows).set_index("Asset / Portfolio")
             st.dataframe(var_df, width="stretch")
+            render_student_box(
+                persona,
+                "Daily VaR 95% is the loss threshold exceeded only on the worst 5% of days. CVaR (Expected Shortfall) goes further by averaging the losses on those worst days.",
+            )
             render_download_button(
                 var_df,
                 "psu_bank_var_cvar.csv",

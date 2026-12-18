@@ -128,14 +128,7 @@ def _fetch_history_live(ticker, period="1y", interval="1d", start=None, end=None
 
 
 def _fetch_history(ticker, period="1y", interval="1d", start=None, end=None):
-    """Use a fresh stored snapshot if there is one (no network); otherwise Yahoo, then any older snapshot."""
-    if ALLOW_SNAPSHOT_FALLBACK:
-        full = _load_snapshot(ticker)
-        if not full.empty and (pd.Timestamp.now(tz="Asia/Kolkata") - full.index[-1]).days <= SNAPSHOT_MAX_AGE_DAYS:
-            snap = _slice_snapshot(full, period, interval, start, end)
-            if not snap.empty:
-                snap.attrs["source"] = "snapshot"
-                return snap
+    """Fetch live data from Yahoo Finance first; fall back to stored snapshots if unavailable."""
     data = _fetch_history_live(ticker, period, interval, start, end)
     if not data.empty:
         data.attrs["source"] = "live"
@@ -282,6 +275,7 @@ def _load_fundamentals_snapshot():
 def get_bank_fundamentals(force_refresh=False):
     """Valuation snapshot; live Yahoo values first, stored snapshot fills any gaps."""
     if force_refresh:
+        _mark_live(True)
         _fetch_info_cached.clear()
         _get_fast_and_history_metrics.clear()
 
@@ -341,6 +335,32 @@ def get_bank_fundamentals(force_refresh=False):
                     filled = True
     df.attrs["filled_from_snapshot"] = filled
     return df
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def get_data_last_updated():
+    """Return the latest market data date across stored NSE snapshots (YYYY-MM-DD)."""
+    latest_dates = []
+    for ticker in list(BANK_OPTIONS.values()) + list(BENCHMARK_OPTIONS.values()):
+        path = _snapshot_path(ticker)
+        if not path.exists():
+            continue
+        try:
+            dates = pd.read_csv(path, usecols=[0]).iloc[:, 0]
+            if not dates.empty:
+                ts = pd.to_datetime(dates.iloc[-1], utc=True, errors="coerce")
+                if pd.notna(ts):
+                    latest_dates.append(ts.tz_convert("Asia/Kolkata").date())
+        except Exception:
+            continue
+
+    if latest_dates:
+        return max(latest_dates).isoformat()
+
+    if FUNDAMENTALS_FILE.exists():
+        return pd.Timestamp(FUNDAMENTALS_FILE.stat().st_mtime, unit="s").date().isoformat()
+
+    return pd.Timestamp.now(tz="Asia/Kolkata").date().isoformat()
 
 
 # ============================================================

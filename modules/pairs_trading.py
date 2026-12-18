@@ -6,16 +6,24 @@ from statsmodels.tsa.stattools import coint
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, get_multiple_stock_data
-from utils.metrics import compute_drawdown_series, compute_performance_metrics
+from utils.metrics import (
+    DEFAULT_RISK_FREE_RATE,
+    compute_drawdown_series,
+    compute_performance_metrics,
+)
 from utils.ui import (
     render_download_button,
     render_page_header,
     render_period_controls,
+    render_quant_extra_metrics,
+    render_quant_params,
+    render_retail_verdict,
+    render_student_box,
     style_plotly_figure,
 )
 
 
-def render():
+def render(persona="All modules"):
     render_page_header(
         "Pairs Trading & Cointegration Lab",
         "Test PSU bank pairs for Engle-Granger cointegration, track spread Z-scores, and backtest mean-reversion.",
@@ -107,6 +115,35 @@ def render():
         latest_z = float(z_score.dropna().iloc[-1])
 
         coint_label = "Cointegrated (p < 0.05)" if p_value < 0.05 else "Weak / Not Cointegrated"
+
+        if persona == "Quant analyst":
+            render_quant_params(
+                persona,
+                {
+                    "Pair (Y / X)": f"{bank_a} / {bank_b}",
+                    "OLS Hedge Ratio (β)": f"{hedge_ratio:.4f}",
+                    "Gross Scale (1+|β|)": f"{gross_scale:.4f}",
+                    "Z-Score Window": f"{z_window} days",
+                    "Entry / Exit Z": f"±{entry_z:.1f} / ±{exit_z:.1f}",
+                    "Transaction Cost": f"{cost_bps} bps",
+                    "Engle-Granger t-stat": f"{coint_stat:.3f} (p={p_value:.4f})",
+                },
+            )
+
+        if persona == "Retail investor":
+            z_status = (
+                f"Spread stretched (Z={latest_z:+.2f})"
+                if abs(latest_z) >= entry_z
+                else f"Spread normal (Z={latest_z:+.2f})"
+            )
+            render_retail_verdict(
+                persona,
+                valuation=z_status,
+                trend=coint_label,
+                risk=f"Max Drawdown {metrics['max_drawdown']:.1f}% ({metrics['annual_volatility']:.1f}% vol)",
+                summary=f"Pairs backtest return: {metrics['total_return']:.2f}% (Sharpe {metrics['sharpe_ratio']:.2f}).",
+            )
+
         kpi_cols = st.columns(6)
         kpi_cols[0].metric("Cointegration p-value", f"{p_value:.4f}", coint_label)
         kpi_cols[1].metric("Hedge Ratio (β)", f"{hedge_ratio:.3f}")
@@ -114,6 +151,18 @@ def render():
         kpi_cols[3].metric("Pairs Return", f"{metrics['total_return']:.2f}%")
         kpi_cols[4].metric("Sharpe Ratio", f"{metrics['sharpe_ratio']:.2f}")
         kpi_cols[5].metric("Max Drawdown", f"{metrics['max_drawdown']:.2f}%")
+
+        if persona == "Quant analyst":
+            render_quant_extra_metrics(
+                persona,
+                metrics,
+                extra_items=[("EG t-stat", f"{coint_stat:.3f}"), ("OLS R²", f"{ols_model.rsquared:.3f}")],
+            )
+
+        render_student_box(
+            persona,
+            "Engle-Granger cointegration tests whether two stocks share a stable long-run relationship (p < 0.05). When the Z-score hits ±entry threshold, the strategy bets the spread will revert toward zero.",
+        )
 
         tab_z, tab_bt, tab_data = st.tabs(["Spread & Z-Score", "Pairs Backtest", "Data & Export"])
 
@@ -138,6 +187,10 @@ def render():
                 height=440,
             )
             st.plotly_chart(fig_z, width="stretch")
+            render_student_box(
+                persona,
+                "A Z-score above +2 means the primary bank has outperformed unusually far above its hedge ratio; below -2 means it has lagged unusually far.",
+            )
 
             fig_norm = go.Figure()
             fig_norm.add_trace(
@@ -203,6 +256,10 @@ def render():
                 height=290,
             )
             st.plotly_chart(fig_dd, width="stretch")
+            render_student_box(
+                persona,
+                "The equity curve tracks cumulative return from long/short spread trades net of transaction costs, while drawdown measures peak-to-trough losses.",
+            )
 
         with tab_data:
             export_df = pd.DataFrame(

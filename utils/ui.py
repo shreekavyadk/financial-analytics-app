@@ -1,4 +1,6 @@
 from datetime import date, timedelta
+from html import escape
+import pandas as pd
 import streamlit as st
 
 COLOR_PALETTE = [
@@ -89,6 +91,74 @@ def inject_custom_css():
         div[data-testid="stMetricLabel"] {
             color: #94A3B8;
             font-size: 0.82rem;
+        }
+        .fina-student-box {
+            background: rgba(56, 189, 248, 0.08);
+            border: 1px solid rgba(56, 189, 248, 0.25);
+            border-left: 4px solid #38BDF8;
+            border-radius: 10px;
+            padding: 0.85rem 1.05rem;
+            margin: 0.45rem 0 1rem 0;
+        }
+        .fina-student-box .fina-box-title {
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: #7DD3FC;
+            margin-bottom: 0.25rem;
+        }
+        .fina-student-box p {
+            margin: 0;
+            font-size: 0.89rem;
+            color: #E2E8F0;
+            line-height: 1.5;
+        }
+        .fina-verdict-box {
+            background: rgba(16, 185, 129, 0.08);
+            border: 1px solid rgba(52, 211, 153, 0.28);
+            border-radius: 14px;
+            padding: 1rem 1.2rem;
+            margin: 0.6rem 0 1.1rem 0;
+        }
+        .fina-verdict-title {
+            font-size: 0.82rem;
+            font-weight: 700;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: #34D399;
+            margin-bottom: 0.55rem;
+        }
+        .fina-verdict-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.75rem;
+        }
+        .fina-verdict-item {
+            background: rgba(15, 23, 42, 0.55);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 10px;
+            padding: 0.65rem 0.8rem;
+        }
+        .fina-verdict-label {
+            font-size: 0.75rem;
+            color: #94A3B8;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .fina-verdict-value {
+            font-size: 0.94rem;
+            font-weight: 600;
+            color: #F8FAFC;
+            margin-top: 0.2rem;
+        }
+        .fina-verdict-summary {
+            margin: 0.65rem 0 0 0;
+            font-size: 0.9rem;
+            color: #CBD5E1;
+        }
+        .fina-footer {
+            color: #94A3B8;
+            font-size: 0.8rem;
+            line-height: 1.5;
         }
         </style>
         """,
@@ -246,4 +316,94 @@ def render_download_button(df, filename, label="Download CSV", key=None):
         file_name=filename,
         mime="text/csv",
         key=key,
+    )
+
+
+def render_student_box(persona, text, title="What does this mean?"):
+    """Render an educational explanation box beneath a chart or result for Students."""
+    if persona != "Student":
+        return
+    st.markdown(
+        f"""
+        <div class="fina-student-box">
+            <div class="fina-box-title">💡 {escape(title)}</div>
+            <p>{escape(text)}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_retail_verdict(persona, valuation, trend, risk, summary=None):
+    """Render a plain-English verdict card first for Retail investors."""
+    if persona != "Retail investor":
+        return
+    summary_html = f'<p class="fina-verdict-summary">{escape(summary)}</p>' if summary else ""
+    st.markdown(
+        f"""
+        <div class="fina-verdict-box">
+            <div class="fina-verdict-title">Plain-English Verdict</div>
+            <div class="fina-verdict-grid">
+                <div class="fina-verdict-item">
+                    <div class="fina-verdict-label">Valuation</div>
+                    <div class="fina-verdict-value">{escape(valuation)}</div>
+                </div>
+                <div class="fina-verdict-item">
+                    <div class="fina-verdict-label">Trend</div>
+                    <div class="fina-verdict-value">{escape(trend)}</div>
+                </div>
+                <div class="fina-verdict-item">
+                    <div class="fina-verdict-label">Risk Level</div>
+                    <div class="fina-verdict-value">{escape(risk)}</div>
+                </div>
+            </div>
+            {summary_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_quant_params(persona, params, title="Active Model & Backtest Parameters"):
+    """Render an explicit parameter summary table for Quant analysts."""
+    if persona != "Quant analyst" or not params:
+        return
+    st.caption(title)
+    param_df = pd.DataFrame(
+        [{"Parameter": str(k), "Value": str(v)} for k, v in params.items()]
+    ).set_index("Parameter").T
+    st.dataframe(param_df, width="stretch")
+
+
+def render_quant_extra_metrics(persona, metrics, extra_items=None):
+    """Render Quant risk-adjusted metrics (Sharpe, Sortino, Max Drawdown, Win Rate)."""
+    if persona != "Quant analyst":
+        return
+    items = [
+        ("Sharpe Ratio", f"{metrics.get('sharpe_ratio', 0.0):.2f}"),
+        ("Sortino Ratio", f"{metrics.get('sortino_ratio', 0.0):.2f}"),
+        ("Max Drawdown", f"{metrics.get('max_drawdown', 0.0):.2f}%"),
+        ("Win Rate (Daily)", f"{metrics.get('win_rate', 0.0):.1f}%"),
+    ]
+    if extra_items:
+        items.extend(extra_items)
+    cols = st.columns(len(items))
+    for col_ui, (label, val) in zip(cols, items):
+        col_ui.metric(label, val)
+
+
+def render_footer(last_updated, bank_count, extra_source=None):
+    """Render a consistent short footer on every page."""
+    source_text = "Yahoo Finance (yfinance) & NSE EOD snapshots"
+    if extra_source:
+        source_text = f"{source_text}; {extra_source}"
+    st.divider()
+    st.markdown(
+        f'<div class="fina-footer">'
+        f"Data source: {escape(source_text)} &middot; "
+        f"Last updated: {escape(str(last_updated))} &middot; "
+        f"For learning only, not investment advice &middot; "
+        f"Covers {bank_count} banks, so rankings are indicative."
+        f"</div>",
+        unsafe_allow_html=True,
     )
