@@ -29,10 +29,7 @@ from utils.ui import (
 )
 
 
-def _jump_to_step(target_page, allowed_pages):
-    if target_page not in allowed_pages:
-        st.session_state["persona"] = "All modules"
-        st.query_params["role"] = "all"
+def _jump_to_step(target_page):
     st.session_state["nav_page"] = target_page
 
 
@@ -46,7 +43,7 @@ def render_closed_loop_dashboard(persona, persona_cfg, allowed_pages, navigate_c
         badge=persona_cfg["badge"],
     )
 
-    # 5-Stage Closed-Loop Navigation Ribbon (no dead-ends for any persona)
+    # 5-Stage Closed-Loop Navigation Ribbon (accessible across every role/view level)
     st.markdown("**Closed-Loop Investor Workflow**")
     loop_steps = [
         ("1. Screen & Signal", "Bank Screener & Scanner", "Screen 13 banks & BUY/SELL/HOLD"),
@@ -62,17 +59,12 @@ def render_closed_loop_dashboard(persona, persona_cfg, allowed_pages, navigate_c
                 f'<div class="fina-card"><h3>{step_title}</h3><p>{step_desc}</p></div>',
                 unsafe_allow_html=True,
             )
-            btn_label = (
-                f"Open {target_page.split(' ')[0]}"
-                if target_page in allowed_pages
-                else f"Open ({target_page.split(' ')[0]} · All)"
-            )
             st.button(
-                btn_label,
+                f"Open {target_page.split(' ')[0]}",
                 key=f"loop_jump_{target_page}",
                 width="stretch",
                 on_click=_jump_to_step,
-                args=(target_page, allowed_pages),
+                args=(target_page,),
             )
 
     # Investor Mandate & Risk Budget Controls

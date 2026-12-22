@@ -43,81 +43,55 @@ PAGES = {
     "Financial Analytics": "analytics",
 }  # module names, imported only when the page is opened (keeps start-up fast and memory low)
 
+FULL_LOOP_PAGES = [
+    "Home",
+    "Bank Screener & Scanner",
+    "VAR & VECM Modelling",
+    "ARDL Modelling",
+    "GARCH Modelling",
+    "Portfolio Analysis",
+    "Efficient Frontier & Monte Carlo",
+    "Algorithmic Trading",
+    "Pairs Trading Lab",
+    "Moving Averages",
+    "Financial Analytics",
+]
+
 PERSONAS = {
     "Student": {
         "slug": "student",
-        "badge": "Student Learning Mode",
-        "home_title": "Investopedia | Student Learning Workspace",
-        "home_subtitle": "Built for finance students learning closed-loop investing across portfolio strategies, market & credit risk, VAR/VECM, ARDL, and GARCH.",
-        "pages": [
-            "Home",
-            "Financial Analytics",
-            "Portfolio Analysis",
-            "Efficient Frontier & Monte Carlo",
-            "VAR & VECM Modelling",
-            "ARDL Modelling",
-            "GARCH Modelling",
-            "Moving Averages",
-        ],
+        "badge": "Student View · Guided Explanations",
+        "home_title": "Investopedia | Student Closed-Loop Workspace",
+        "home_subtitle": "Full closed-loop investor workflow with 'What does this mean?' learning boxes under every chart, risk gate, and model.",
+        "pages": FULL_LOOP_PAGES,
     },
     "Retail investor": {
         "slug": "retail",
-        "badge": "Retail Investor Mode",
+        "badge": "Retail Investor View · Plain-English Verdicts",
         "home_title": "Investopedia | Retail Investor Desk",
-        "home_subtitle": "Designed for individual investors seeking plain-English BUY/SELL/HOLD verdicts, valuation checks, and hedged portfolios.",
-        "pages": [
-            "Home",
-            "Bank Screener & Scanner",
-            "Moving Averages",
-            "Portfolio Analysis",
-        ],
+        "home_subtitle": "Full closed-loop workflow leading with plain-English BUY/SELL/HOLD verdicts, Risk Gate checks, and Advanced technical expanders.",
+        "pages": FULL_LOOP_PAGES,
     },
     "Bank analyst": {
         "slug": "bank",
-        "badge": "Bank Analyst Mode",
+        "badge": "Bank Analyst View · Tables & Numbers",
         "home_title": "Investopedia | Bank Analyst Workbench",
-        "home_subtitle": "Tailored for banking and equity analysts reviewing PSU & Private bank multiples, VAR/VECM spillovers, and GARCH volatility.",
-        "pages": [
-            "Home",
-            "Bank Screener & Scanner",
-            "Financial Analytics",
-            "VAR & VECM Modelling",
-            "GARCH Modelling",
-        ],
+        "home_subtitle": "Full closed-loop workflow focused on PSU & Private bank multiples, Merton credit metrics, VAR/VECM, and clean quantitative tables.",
+        "pages": FULL_LOOP_PAGES,
     },
     "Quant analyst": {
         "slug": "quant",
-        "badge": "Quant Research Mode",
+        "badge": "Quant Analyst View · Full Parameters & Ratios",
         "home_title": "Investopedia | Quantitative Research Lab",
-        "home_subtitle": "Built for quantitative researchers testing Long/Short, Protective Put, VAR/VECM, Pairs, GARCH, and Merton credit risk models.",
-        "pages": [
-            "Home",
-            "Algorithmic Trading",
-            "VAR & VECM Modelling",
-            "Pairs Trading Lab",
-            "GARCH Modelling",
-            "Efficient Frontier & Monte Carlo",
-            "Moving Averages",
-        ],
+        "home_subtitle": "Full closed-loop workflow exposing all model parameters plus Sharpe, Sortino, Max Drawdown, Win Rate, and Cornish-Fisher VaR/ES.",
+        "pages": FULL_LOOP_PAGES,
     },
     "All modules": {
         "slug": "all",
-        "badge": "Full Suite Access",
+        "badge": "Standard Full View",
         "home_title": "Investopedia | Closed-Loop Bank Analytics",
         "home_subtitle": "End-to-end closed-loop analytics across 5 PSU and 8 Private banks — from screening and econometrics to hedged portfolios and risk.",
-        "pages": [
-            "Home",
-            "Bank Screener & Scanner",
-            "Portfolio Analysis",
-            "Efficient Frontier & Monte Carlo",
-            "VAR & VECM Modelling",
-            "ARDL Modelling",
-            "Pairs Trading Lab",
-            "GARCH Modelling",
-            "Algorithmic Trading",
-            "Moving Averages",
-            "Financial Analytics",
-        ],
+        "pages": FULL_LOOP_PAGES,
     },
 }
 
@@ -223,10 +197,11 @@ st.sidebar.markdown("## 🏦 Investopedia")
 st.sidebar.caption("Closed-Loop Indian Bank Analytics")
 
 selected_persona = st.sidebar.selectbox(
-    "Who are you?",
+    "Who are you? (View Level)",
     list(PERSONAS.keys()),
     key="persona",
     on_change=_on_persona_change,
+    help="Every role has full access to the closed-loop workflow; this changes explanation depth and metric detail.",
 )
 
 allowed_pages = PERSONAS[selected_persona]["pages"]
