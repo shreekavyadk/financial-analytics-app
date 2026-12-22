@@ -1,3 +1,4 @@
+from datetime import datetime
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -11,40 +12,48 @@ from utils.data import (
     get_bank_fundamentals,
     get_multiple_stock_data,
 )
-from utils.metrics import (
-    TRADING_DAYS_PER_YEAR,
-    compute_bank_signal,
-    compute_merton_credit_risk,
-    compute_performance_metrics,
-    compute_portfolio_credit_risk,
-    compute_portfolio_var_es,
-    compute_rsi,
+from utils.loop import (
+    build_order_ticket,
+    compute_consensus_board,
+    evaluate_active_portfolio,
+    init_investor_loop,
+    set_loop_portfolio,
 )
 from utils.ui import (
     render_action_banner,
     render_download_button,
     render_page_header,
+    render_risk_gate_banner,
     render_student_box,
     style_plotly_figure,
 )
 
 
+def _jump_to_step(target_page, allowed_pages):
+    if target_page not in allowed_pages:
+        st.session_state["persona"] = "All modules"
+        st.query_params["role"] = "all"
+    st.session_state["nav_page"] = target_page
+
+
 def render_closed_loop_dashboard(persona, persona_cfg, allowed_pages, navigate_cb, card_meta):
-    """Render the unified Closed-Loop Investor Dashboard at the front of the app."""
+    """Render the unified stateful Closed-Loop Investor Dashboard at the front of the app."""
+    loop = init_investor_loop()
+
     render_page_header(
         persona_cfg["home_title"],
         persona_cfg["home_subtitle"],
         badge=persona_cfg["badge"],
     )
 
-    # Closed-Loop Workflow Navigation Ribbon
+    # 5-Stage Closed-Loop Navigation Ribbon (no dead-ends for any persona)
     st.markdown("**Closed-Loop Investor Workflow**")
     loop_steps = [
-        ("1. Screen & Signal", "Bank Screener & Scanner", "Identify BUY / SELL / HOLD banks"),
-        ("2. Model & Validate", "VAR & VECM Modelling", "Check cointegration & volatility"),
+        ("1. Screen & Signal", "Bank Screener & Scanner", "Screen 13 banks & BUY/SELL/HOLD"),
+        ("2. Model & Validate", "VAR & VECM Modelling", "Feed VAR/VECM & GARCH into consensus"),
         ("3. Build & Hedge", "Portfolio Analysis", "Long-Only, Short Sell & Long Put"),
-        ("4. Market & Credit Risk", "Efficient Frontier & Monte Carlo", "Portfolio VaR, ES & Merton PD"),
-        ("5. Execute & Monitor", "Algorithmic Trading", "Backtest & loop back to Step 1"),
+        ("4. Risk & Credit Gate", "Efficient Frontier & Monte Carlo", "Check Portfolio VaR, ES & Merton PD"),
+        ("5. Execute & Monitor", "Algorithmic Trading", "Backtest, execute & rebalance loop"),
     ]
     step_cols = st.columns(5)
     for col_ui, (step_title, target_page, step_desc) in zip(step_cols, loop_steps):
@@ -53,159 +62,228 @@ def render_closed_loop_dashboard(persona, persona_cfg, allowed_pages, navigate_c
                 f'<div class="fina-card"><h3>{step_title}</h3><p>{step_desc}</p></div>',
                 unsafe_allow_html=True,
             )
-            if target_page in allowed_pages:
-                st.button(
-                    f"Go: {target_page.split(' ')[0]}",
-                    key=f"loop_jump_{target_page}",
-                    width="stretch",
-                    on_click=navigate_cb,
-                    args=(target_page,),
-                )
-            else:
-                st.caption("Available in All modules")
-
-    # Universe combination filter for the front dashboard
-    u_col1, u_col2 = st.columns([1.4, 2.6])
-    with u_col1:
-        universe_filter = st.radio(
-            "Dashboard Universe",
-            ["All 13 Banks", "5 PSU Banks", "8 Private Banks"],
-            horizontal=True,
-            key="dash_universe_filter",
-        )
-    if universe_filter == "5 PSU Banks":
-        dash_banks = list(PSU_BANKS)
-    elif universe_filter == "8 Private Banks":
-        dash_banks = list(PRIVATE_BANKS)
-    else:
-        dash_banks = list(BANK_OPTIONS.keys())
-
-    with u_col2:
-        st.caption(
-            f"Tracking **{len(dash_banks)} banks** ({sum(BANK_SECTORS[b] == 'PSU' for b in dash_banks)} PSU, "
-            f"{sum(BANK_SECTORS[b] == 'Private' for b in dash_banks)} Private). Switch combinations here or inside any module."
-        )
-
-    try:
-        with st.spinner("Computing live signals, portfolio risk, and Merton credit metrics..."):
-            fund_df = get_bank_fundamentals()
-            tickers = [BANK_OPTIONS[b] for b in dash_banks]
-            prices = get_multiple_stock_data(tickers, period="1y", use_readable_names=True).dropna(how="all")
-
-        fund_idx = fund_df.set_index("Bank") if not fund_df.empty else pd.DataFrame()
-        returns_df = prices[dash_banks].pct_change().dropna()
-        equal_w = np.array([1.0 / len(dash_banks)] * len(dash_banks))
-        port_returns = returns_df.dot(equal_w)
-        port_perf = compute_performance_metrics(port_returns)
-        port_risk = compute_portfolio_var_es(port_returns)
-
-        board_rows = []
-        credit_rows = []
-        for bank in dash_banks:
-            px_series = prices[bank].dropna() if bank in prices.columns else pd.Series(dtype=float)
-            ret_series = px_series.pct_change().dropna()
-            latest_px = float(px_series.iloc[-1]) if not px_series.empty else np.nan
-            prev_px = float(px_series.iloc[-2]) if len(px_series) > 1 else latest_px
-            chg_1d = ((latest_px / prev_px) - 1.0) * 100.0 if prev_px and pd.notna(latest_px) else np.nan
-            perf_b = compute_performance_metrics(ret_series)
-            rsi_val = float(compute_rsi(px_series, 14).iloc[-1]) if len(px_series) >= 15 else np.nan
-
-            pb = fund_idx.at[bank, "Price / Book"] if not fund_idx.empty and bank in fund_idx.index else np.nan
-            pe = fund_idx.at[bank, "Trailing P/E"] if not fund_idx.empty and bank in fund_idx.index else np.nan
-            roe = fund_idx.at[bank, "ROE (%)"] if not fund_idx.empty and bank in fund_idx.index else np.nan
-            mcap = fund_idx.at[bank, "Market Cap (₹ Cr)"] if not fund_idx.empty and bank in fund_idx.index else np.nan
-            debt = fund_idx.at[bank, "Total Debt (₹ Cr)"] if not fund_idx.empty and bank in fund_idx.index and "Total Debt (₹ Cr)" in fund_idx.columns else np.nan
-
-            sig = compute_bank_signal(px_series, pb=pb, roe=roe, rsi_val=rsi_val)
-            eq_vol = perf_b["annual_volatility"] / 100.0
-            merton = compute_merton_credit_risk(mcap, debt, eq_vol)
-            pd_val = merton["pd_pct"] if merton else np.nan
-
-            if merton:
-                credit_rows.append(
-                    {
-                        "Bank": bank,
-                        "1Y PD (%)": merton["pd_pct"],
-                        "Expected Loss (%)": merton["expected_loss_pct"],
-                        "Distance-to-Default": merton["distance_to_default"],
-                        "Credit Spread (bps)": merton["credit_spread_bps"],
-                    }
-                )
-
-            board_rows.append(
-                {
-                    "Bank": bank,
-                    "Sector": BANK_SECTORS.get(bank, "PSU"),
-                    "Price (₹)": round(latest_px, 2) if pd.notna(latest_px) else None,
-                    "1D (%)": round(chg_1d, 2) if pd.notna(chg_1d) else None,
-                    "1Y Return (%)": round(perf_b["total_return"], 2),
-                    "Ann. Vol (%)": round(perf_b["annual_volatility"], 2),
-                    "P/B": round(float(pb), 2) if pd.notna(pb) else None,
-                    "P/E": round(float(pe), 2) if pd.notna(pe) else None,
-                    "1Y Credit PD (%)": pd_val if pd.notna(pd_val) else None,
-                    "Action": sig["action"],
-                    "Strategy Rationale": sig["reason"],
-                }
+            btn_label = (
+                f"Open {target_page.split(' ')[0]}"
+                if target_page in allowed_pages
+                else f"Open ({target_page.split(' ')[0]} · All)"
+            )
+            st.button(
+                btn_label,
+                key=f"loop_jump_{target_page}",
+                width="stretch",
+                on_click=_jump_to_step,
+                args=(target_page, allowed_pages),
             )
 
-        board_df = pd.DataFrame(board_rows).set_index("Bank")
-        credit_df = pd.DataFrame(credit_rows).set_index("Bank") if credit_rows else pd.DataFrame()
-        port_credit = compute_portfolio_credit_risk(equal_w, credit_df) if not credit_df.empty else {}
+    # Investor Mandate & Risk Budget Controls
+    m1, m2, m3, m4 = st.columns([1.6, 1.0, 1.0, 1.0])
+    with m1:
+        universe_choice = st.radio(
+            "Universe Preset",
+            ["All 13 Banks", "5 PSU Banks", "8 Private Banks", "Keep Custom Loop"],
+            index=0 if set(loop["selected_banks"]) == set(BANK_OPTIONS.keys()) else 3,
+            horizontal=True,
+            key="dash_universe_radio",
+        )
+    with m2:
+        capital_inr = st.number_input(
+            "Portfolio Capital (₹)",
+            min_value=50_000,
+            max_value=500_000_000,
+            value=int(round(loop["capital_inr"])),
+            step=50_000,
+            key="dash_capital_inr",
+        )
+    with m3:
+        max_var_pct = st.slider(
+            "Max Daily 95% VaR (%)",
+            1.0,
+            6.0,
+            float(loop["max_var_95_pct"]),
+            step=0.25,
+            key="dash_max_var",
+        )
+    with m4:
+        max_pd_pct = st.slider(
+            "Max Portfolio 1Y PD (%)",
+            0.25,
+            5.0,
+            float(loop["max_pd_pct"]),
+            step=0.25,
+            key="dash_max_pd",
+        )
+
+    loop["capital_inr"] = float(capital_inr)
+    loop["max_var_95_pct"] = float(max_var_pct)
+    loop["max_pd_pct"] = float(max_pd_pct)
+
+    if universe_choice == "All 13 Banks":
+        target_universe = list(BANK_OPTIONS.keys())
+    elif universe_choice == "5 PSU Banks":
+        target_universe = list(PSU_BANKS)
+    elif universe_choice == "8 Private Banks":
+        target_universe = list(PRIVATE_BANKS)
+    else:
+        target_universe = list(loop["selected_banks"]) or list(BANK_OPTIONS.keys())
+
+    if set(target_universe) != set(loop["selected_banks"]):
+        n_u = len(target_universe)
+        set_loop_portfolio(
+            {b: 1.0 / n_u for b in target_universe},
+            "Long-Only",
+            f"Equal Weight ({universe_choice})",
+        )
+        loop = init_investor_loop()
+
+    dash_banks = loop["selected_banks"]
+    st.caption(
+        f"Active Loop Portfolio: **{loop['strategy_label']}** ({loop['strategy_family']}) across **{len(dash_banks)} banks** "
+        f"({sum(BANK_SECTORS[b] == 'PSU' for b in dash_banks)} PSU, {sum(BANK_SECTORS[b] == 'Private' for b in dash_banks)} Private)."
+    )
+
+    try:
+        with st.spinner("Evaluating unified consensus signals, portfolio VaR/ES, and Merton credit risk..."):
+            fund_df = get_bank_fundamentals()
+            all_tickers = [BANK_OPTIONS[b] for b in BANK_OPTIONS.keys()]
+            prices_all = get_multiple_stock_data(all_tickers, period="1y", use_readable_names=True).dropna(how="all")
+
+        board_all_df, credit_all_df = compute_consensus_board(prices_all, fund_df, loop)
+        board_df = board_all_df.loc[[b for b in dash_banks if b in board_all_df.index]]
+        eval_res = evaluate_active_portfolio(prices_all[dash_banks], credit_all_df, loop)
+
+        if eval_res is None:
+            st.warning("Not enough price observations to evaluate the active portfolio.")
+            return
+
+        perf = eval_res["perf"]
+        var_es = eval_res["var_es"]
+        port_credit = eval_res["port_credit"]
+        gate_status = eval_res["gate_status"]
+
+        # Quick Loop Actions (rebalance to Consensus or add Protective Long Put)
+        qa1, qa2, qa3 = st.columns(3)
+        with qa1:
+            if st.button("Tilt Active Portfolio to Consensus BUY", key="btn_dash_tilt_buy", width="stretch"):
+                buy_banks = board_df.index[board_df["Action"] == "BUY"].tolist()
+                if not buy_banks:
+                    buy_banks = board_df.sort_values("Consensus Score", ascending=False).index[:4].tolist()
+                scores = board_df.loc[buy_banks, "Consensus Score"].clip(lower=1).values.astype(float)
+                w_new = {b: float(s / scores.sum()) if b in buy_banks else 0.0 for b in dash_banks}
+                set_loop_portfolio(w_new, "Long-Only", "Consensus BUY Tilted", sync_widget=True)
+                st.rerun()
+        with qa2:
+            if st.button("Apply 95% Protective Long Put Hedge", key="btn_dash_apply_put", width="stretch"):
+                set_loop_portfolio(
+                    eval_res["weights"],
+                    "Protective Long Put (Tail Hedge)",
+                    f"{loop['strategy_label'].replace(' + 95% Put', '')} + 95% Put",
+                    put_strike_pct=0.95,
+                    put_tenor=21,
+                    sync_widget=True,
+                )
+                st.rerun()
+        with qa3:
+            if st.button("Reset to Equal Weight (Long-Only)", key="btn_dash_reset_eq", width="stretch"):
+                n_u = len(dash_banks)
+                set_loop_portfolio({b: 1.0 / n_u for b in dash_banks}, "Long-Only", "Equal Weight", sync_widget=True)
+                st.rerun()
+
+        render_risk_gate_banner(
+            gate_status,
+            breach_reasons=eval_res["breach_reasons"],
+            extra_note=f"Portfolio 95% VaR: {var_es.get('hist_var_95', 0):.2f}% | ES: {var_es.get('hist_es_95', 0):.2f}% | 1Y Credit PD: {port_credit.get('portfolio_pd_pct', 0):.3f}%",
+        )
+
+        if eval_res["non_fno_shorts"]:
+            st.warning(
+                "NSE Execution Note: Short positions on "
+                + ", ".join(eval_res["non_fno_shorts"])
+                + " require SLB or a Nifty Bank hedge (these banks are cash-segment only)."
+            )
 
         n_buy = int((board_df["Action"] == "BUY").sum())
         n_hold = int((board_df["Action"] == "HOLD").sum())
         n_sell = int((board_df["Action"] == "SELL").sum())
+        top_buys = board_df[board_df["Action"] == "BUY"].sort_values("Consensus Score", ascending=False).index.tolist()
+        top_sells = board_df[board_df["Action"] == "SELL"].sort_values("Consensus Score").index.tolist()
 
-        top_buys = board_df[board_df["Action"] == "BUY"].sort_values("1Y Return (%)", ascending=False).index.tolist()
-        top_sells = board_df[board_df["Action"] == "SELL"].sort_values("1Y Return (%)").index.tolist()
         render_action_banner(
             f"{n_buy} BUY · {n_hold} HOLD · {n_sell} SELL",
             rationale=f"Top BUY: {', '.join(top_buys[:3]) if top_buys else 'None'} | Review/SELL: {', '.join(top_sells[:3]) if top_sells else 'None'}",
-            label="Portfolio Universe Action Summary",
+            label="Multi-Model Consensus",
         )
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Equal-Wt 1Y Return", f"{port_perf['total_return']:.2f}%", f"Sharpe {port_perf['sharpe_ratio']:.2f}")
-        k2.metric("Portfolio VaR (95%, 1D)", f"{port_risk.get('hist_var_95', 0.0):.2f}%")
-        k3.metric("Portfolio ES / CVaR (95%)", f"{port_risk.get('hist_es_95', 0.0):.2f}%")
+        k1.metric("Active Portfolio 1Y Return", f"{perf['total_return']:.2f}%", f"Sharpe {perf['sharpe_ratio']:.2f}")
+        k2.metric("Portfolio VaR (95%, 1D)", f"{var_es.get('hist_var_95', 0.0):.2f}%", f"Limit -{max_var_pct:.2f}%", delta_color="off")
+        k3.metric("Portfolio ES / CVaR (95%)", f"{var_es.get('hist_es_95', 0.0):.2f}%")
         k4.metric(
-            "Portfolio Avg 1Y Credit PD",
+            "Portfolio 1Y Credit PD",
             f"{port_credit.get('portfolio_pd_pct', 0.0):.3f}%" if port_credit else "N/A",
-            f"DD {port_credit.get('portfolio_dd', 0.0):.2f}" if port_credit else None,
+            f"DD {port_credit.get('portfolio_dd', 0.0):.2f}σ" if port_credit else None,
         )
-        k5.metric("Signal Split (B/H/S)", f"{n_buy} / {n_hold} / {n_sell}")
+        k5.metric("Risk Gate Status", gate_status, f"{len(loop.get('current_holdings', {}))} held positions", delta_color="off")
 
-        st.subheader("Live Bank Action Board (Signals, Valuation, Volatility & Credit Risk)")
-        st.dataframe(board_df, width="stretch")
+        tab_board, tab_ticket = st.tabs(
+            ["1. Unified Consensus Action Board", "2. Executable Order & Rebalance Ticket"]
+        )
 
-        c_chart, c_dl = st.columns([3, 1])
-        with c_chart:
-            fig_bar = px.bar(
-                board_df.reset_index(),
-                x="Bank",
-                y="1Y Return (%)",
-                color="Action",
-                color_discrete_map={"BUY": "#34D399", "HOLD": "#FBBF24", "SELL": "#FB7185"},
-                hover_data=["Sector", "P/B", "Ann. Vol (%)", "1Y Credit PD (%)"],
-            )
-            style_plotly_figure(
-                fig_bar,
-                title=f"1-Year Return & Investor Action Across {universe_filter}",
-                xaxis_title="Bank",
-                yaxis_title="1Y Return (%)",
-                height=340,
-            )
-            fig_bar.update_layout(hovermode="closest")
-            st.plotly_chart(fig_bar, width="stretch")
-        with c_dl:
-            st.markdown("#### Quick Export")
-            st.caption("Download the live 13-bank screening, BUY/SELL/HOLD signals, and credit PD snapshot.")
-            render_download_button(board_df, "investopedia_action_board.csv", "Download Action Board CSV", key="dl_dash_board")
+        with tab_board:
+            st.dataframe(board_df, width="stretch")
+            c_chart, c_dl = st.columns([3, 1])
+            with c_chart:
+                fig_bar = px.bar(
+                    board_df.reset_index(),
+                    x="Bank",
+                    y="1Y Return (%)",
+                    color="Action",
+                    color_discrete_map={"BUY": "#34D399", "HOLD": "#FBBF24", "SELL": "#FB7185"},
+                    hover_data=["Sector", "P/B", "Ann. Vol (%)", "1Y Credit PD (%)", "Consensus Score"],
+                )
+                style_plotly_figure(
+                    fig_bar,
+                    title="1-Year Return & Unified Consensus Action",
+                    xaxis_title="Bank",
+                    yaxis_title="1Y Return (%)",
+                    height=340,
+                )
+                fig_bar.update_layout(hovermode="closest")
+                st.plotly_chart(fig_bar, width="stretch")
+            with c_dl:
+                st.markdown("#### Export Signals")
+                st.caption("Download consensus scores, BUY/SELL/HOLD calls, and Merton PD.")
+                render_download_button(board_df, "investopedia_consensus_board.csv", "Download Consensus CSV", key="dl_dash_board")
+
+        with tab_ticket:
+            ticket_df = build_order_ticket(prices_all, board_all_df, loop)
+            if not ticket_df.empty:
+                st.dataframe(ticket_df, width="stretch")
+                ex1, ex2, ex3 = st.columns([1.4, 1.4, 1.2])
+                with ex1:
+                    if st.button("Execute / Lock Target Shares into Holdings", key="btn_exec_loop", width="stretch"):
+                        loop["current_holdings"] = {
+                            bank: float(ticket_df.at[bank, "Target Shares"])
+                            for bank in ticket_df.index
+                        }
+                        loop["last_executed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        st.rerun()
+                with ex2:
+                    if st.button("Clear Simulated Holdings (Reset to Cash)", key="btn_clear_holdings", width="stretch"):
+                        loop["current_holdings"] = {}
+                        loop["last_executed_at"] = None
+                        st.rerun()
+                with ex3:
+                    render_download_button(ticket_df, "investopedia_order_ticket.csv", "Download Order Ticket CSV", key="dl_order_ticket")
+
+                if loop.get("last_executed_at"):
+                    st.success(f"Holdings locked at {loop['last_executed_at']}. Any new weight or strategy change now computes exact rebalance deltas.")
+            else:
+                st.info("Select at least one bank to generate an order ticket.")
 
         render_student_box(
             persona,
-            "This front dashboard closes the investor loop: start by checking BUY/SELL/HOLD signals across the 5 PSU and 8 Private banks, "
-            "validate drivers with VAR/VECM/ARDL/GARCH, build hedged or long/short portfolios, and check Portfolio VaR, Expected Shortfall, and Credit PD before executing.",
+            "This closed-loop dashboard connects every stage: Consensus combines trend/valuation, volatility, Merton credit PD, and any VAR/VECM or ARDL runs. "
+            "Your active portfolio strategy (Long-Only, Short Selling, or Protective Long Put) is checked against your VaR and Credit PD Risk Gate, then converted into exact ₹/share rebalance orders.",
         )
 
     except Exception as e:

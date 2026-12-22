@@ -479,12 +479,43 @@ def render_action_banner(action, rationale=None, label="Investor Strategy Signal
     )
 
 
-def render_bank_universe_selector(key_prefix, default_preset="All 13 Banks", min_banks=1):
-    """Render PSU / Private / All / Custom bank combination controls, synced across session_state."""
-    presets = ["All 13 Banks", "5 PSU Banks", "8 Private Banks", "Balanced (2 PSU + 2 Private)", "Custom"]
+def render_risk_gate_banner(gate_status, breach_reasons=None, extra_note=None):
+    """Render an explicit Market & Credit Risk Gate status banner (PASS vs BREACH)."""
+    if gate_status == "PASS":
+        cls = "fina-action-buy"
+        title = "RISK GATE: PASS — Within Daily VaR & Credit PD Limits"
+        body = extra_note or "Portfolio clears market & credit thresholds and is ready for execution."
+    else:
+        cls = "fina-action-sell"
+        title = "RISK GATE: BREACH — Action Required Before Execution"
+        reasons = "; ".join(breach_reasons or [])
+        body = f"{reasons}. {extra_note or 'Consider Protective Long Put hedging or lower-risk weights.'}"
+    st.markdown(
+        f'<div class="fina-action-banner {cls}">'
+        f"<strong>{escape(title)}</strong>"
+        f"<span>{escape(body)}</span>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_bank_universe_selector(key_prefix, default_preset="Active Loop Universe", min_banks=1, sync_loop=True):
+    """Render PSU / Private / All / Active Loop bank combination controls, synced across investor_loop."""
+    presets = [
+        "Active Loop Universe",
+        "All 13 Banks",
+        "5 PSU Banks",
+        "8 Private Banks",
+        "Balanced (2 PSU + 2 Private)",
+        "Custom",
+    ]
     preset_idx = presets.index(default_preset) if default_preset in presets else 0
     all_names = list(BANK_OPTIONS.keys())
     balanced_default = PSU_BANKS[:2] + PRIVATE_BANKS[:2]
+    loop_state = st.session_state.get("investor_loop", {})
+    loop_saved = [b for b in loop_state.get("selected_banks", balanced_default) if b in all_names]
+    if len(loop_saved) < min_banks:
+        loop_saved = balanced_default
 
     p_col, m_col = st.columns([1.2, 2.3])
     with p_col:
@@ -495,7 +526,9 @@ def render_bank_universe_selector(key_prefix, default_preset="All 13 Banks", min
             key=f"{key_prefix}_preset",
         )
 
-    if preset == "All 13 Banks":
+    if preset == "Active Loop Universe":
+        preset_list = loop_saved
+    elif preset == "All 13 Banks":
         preset_list = all_names
     elif preset == "5 PSU Banks":
         preset_list = list(PSU_BANKS)
@@ -504,27 +537,28 @@ def render_bank_universe_selector(key_prefix, default_preset="All 13 Banks", min
     elif preset == "Balanced (2 PSU + 2 Private)":
         preset_list = balanced_default
     else:
-        saved = [b for b in st.session_state.get("loop_banks", balanced_default) if b in all_names]
+        saved = [b for b in st.session_state.get("loop_banks", loop_saved) if b in all_names]
         preset_list = saved if len(saved) >= min_banks else all_names[: max(min_banks, 4)]
 
-    with m_col:
-        if preset == "Custom":
-            selected = st.multiselect(
-                "Select Banks (PSU & Private)",
-                options=all_names,
-                default=preset_list,
-                key=f"{key_prefix}_custom_banks",
-            )
-        else:
-            selected = st.multiselect(
-                "Selected Banks (PSU & Private)",
-                options=all_names,
-                default=preset_list,
-                key=f"{key_prefix}_banks_{preset}",
-            )
+    # Dynamic key per universe signature when Active Loop Universe is active so downstream pages reflect upstream updates
+    ms_key = (
+        f"{key_prefix}_banks_active_{len(loop_saved)}_{hash(tuple(loop_saved)) & 0xFFFF}"
+        if preset == "Active Loop Universe"
+        else (f"{key_prefix}_custom_banks" if preset == "Custom" else f"{key_prefix}_banks_{preset}")
+    )
 
-    if selected:
+    with m_col:
+        selected = st.multiselect(
+            "Selected Banks (PSU & Private)",
+            options=all_names,
+            default=preset_list,
+            key=ms_key,
+        )
+
+    if selected and sync_loop:
         st.session_state["loop_banks"] = selected
+        if "investor_loop" in st.session_state:
+            st.session_state["investor_loop"]["selected_banks"] = list(selected)
     return selected
 
 

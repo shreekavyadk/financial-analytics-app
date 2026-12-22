@@ -6,6 +6,7 @@ from scipy.optimize import minimize
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, BANK_SECTORS, get_bank_fundamentals, get_multiple_stock_data
+from utils.loop import evaluate_active_portfolio, init_investor_loop, set_loop_portfolio
 from utils.metrics import (
     DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
@@ -25,6 +26,7 @@ from utils.ui import (
     render_quant_extra_metrics,
     render_quant_params,
     render_retail_verdict,
+    render_risk_gate_banner,
     render_student_box,
     style_plotly_figure,
 )
@@ -79,7 +81,8 @@ def render(persona="All modules"):
         "Optimize Markowitz, Long/Short, and Protective Long Put portfolios alongside portfolio-level VaR/ES and Merton Credit Risk.",
     )
 
-    selected_banks = render_bank_universe_selector("frontier", default_preset="Balanced (2 PSU + 2 Private)", min_banks=2)
+    loop = init_investor_loop()
+    selected_banks = render_bank_universe_selector("frontier", default_preset="Active Loop Universe", min_banks=2)
     c_sim, c_ls = st.columns([1.2, 1.8])
     with c_sim:
         n_portfolios = st.slider("Simulated Portfolios", 500, 5000, 2500, step=500, key="ef_n_port")
@@ -133,15 +136,25 @@ def render(persona="All modules"):
             tenor_days=21,
         )
 
-        # Check if user built custom/active portfolio weights in Portfolio Analysis
-        saved_w_map = st.session_state.get("loop_portfolio_weights", {})
+        # Check active loop portfolio weights from investor_loop
+        saved_w_map = loop.get("weights", {})
         if saved_w_map and all(c in saved_w_map for c in prices.columns):
             w_user = np.array([saved_w_map[c] for c in prices.columns], dtype=float)
         else:
             w_user = w_equal
 
+        active_strat_name = f"Active Loop ({loop.get('strategy_label', 'Equal')})"
+        if loop.get("strategy_family") == "Protective Long Put (Tail Hedge)":
+            active_ret_series, _ = compute_protective_put_overlay(
+                returns.dot(w_user),
+                strike_pct=loop.get("put_strike_pct", put_strike_pct),
+                tenor_days=loop.get("put_tenor", 21),
+            )
+        else:
+            active_ret_series = returns.dot(w_user)
+
         portfolio_series_map = {
-            "Active / Equal Portfolio": (returns.dot(w_user), w_user),
+            active_strat_name: (active_ret_series, w_user),
             "Max Sharpe (Long-Only)": (max_sharpe_ret_series, w_max_sharpe),
             "Min Variance (Long-Only)": (returns.dot(w_min_var), w_min_var),
             "Risk Parity (Inv. Vol)": (returns.dot(w_risk_parity), w_risk_parity),
@@ -362,12 +375,17 @@ def render(persona="All modules"):
             st.subheader("1. Portfolio Market Risk — VaR & Expected Shortfall (ES / CVaR)")
             st.caption("All VaR and Expected Shortfall metrics below are computed strictly at the **portfolio level** across strategies (not individual banks).")
 
+            var_limit = float(loop.get("max_var_95_pct", 2.5))
+            pd_limit = float(loop.get("max_pd_pct", 1.5))
+
             var_rows = []
             for p_name, (p_ret, _) in portfolio_series_map.items():
                 ve = compute_portfolio_var_es(p_ret)
                 pm = compute_performance_metrics(p_ret)
+                gate_txt = "PASS" if abs(ve["hist_var_95"]) <= var_limit else f"BREACH (>{var_limit:.1f}%)"
                 row_v = {
                     "Portfolio Strategy": p_name,
+                    "VaR Gate": gate_txt,
                     "Hist. VaR 95% (%)": round(ve["hist_var_95"], 2),
                     "Hist. ES (CVaR) 95% (%)": round(ve["hist_es_95"], 2),
                     "Param. VaR 95% (%)": round(ve["param_var_95"], 2),
@@ -385,6 +403,25 @@ def render(persona="All modules"):
                 var_rows.append(row_v)
             var_df = pd.DataFrame(var_rows).set_index("Portfolio Strategy")
             st.dataframe(var_df, width="stretch")
+
+            st.markdown("**Loop Feedback — Adopt a Risk-Checked Strategy into Your Active Portfolio:**")
+            ad1, ad2, ad3, ad4 = st.columns(4)
+            with ad1:
+                if st.button("Adopt Max Sharpe", key="btn_adopt_ms", width="stretch"):
+                    set_loop_portfolio(dict(zip(prices.columns, w_max_sharpe)), "Long-Only", "Max Sharpe (Adopted)", sync_widget=True)
+                    st.rerun()
+            with ad2:
+                if st.button("Adopt Min Variance", key="btn_adopt_mv", width="stretch"):
+                    set_loop_portfolio(dict(zip(prices.columns, w_min_var)), "Long-Only", "Min Variance (Adopted)", sync_widget=True)
+                    st.rerun()
+            with ad3:
+                if st.button("Adopt Long/Short", key="btn_adopt_ls", width="stretch"):
+                    set_loop_portfolio(dict(zip(prices.columns, w_long_short)), "Long/Short (Short Selling)", "Long/Short Max Sharpe (Adopted)", sync_widget=True)
+                    st.rerun()
+            with ad4:
+                if st.button(f"Adopt {int(put_strike_pct*100)}% Long Put", key="btn_adopt_lp", width="stretch"):
+                    set_loop_portfolio(dict(zip(prices.columns, w_max_sharpe)), "Protective Long Put (Tail Hedge)", f"Max Sharpe + {int(put_strike_pct*100)}% Put (Adopted)", put_strike_pct=put_strike_pct, put_tenor=21, sync_widget=True)
+                    st.rerun()
 
             bar_risk_df = var_df[["Hist. VaR 95% (%)", "Hist. ES (CVaR) 95% (%)"]].abs().reset_index().melt(
                 id_vars="Portfolio Strategy", var_name="Risk Measure", value_name="1-Day Loss Magnitude (%)"
@@ -463,6 +500,20 @@ def render(persona="All modules"):
                 credit_df = pd.DataFrame(credit_rows).set_index("Bank")
                 sel_weights = portfolio_series_map[cr_port_choice][1]
                 port_credit = compute_portfolio_credit_risk(sel_weights, credit_df)
+
+                sel_ve = compute_portfolio_var_es(portfolio_series_map[cr_port_choice][0])
+                sel_var_breach = abs(sel_ve.get("hist_var_95", 0.0)) > var_limit
+                sel_pd_breach = port_credit.get("portfolio_pd_pct", 0.0) > pd_limit
+                sel_reasons = []
+                if sel_var_breach:
+                    sel_reasons.append(f"Daily 95% VaR ({abs(sel_ve['hist_var_95']):.2f}%) > {var_limit:.2f}%")
+                if sel_pd_breach:
+                    sel_reasons.append(f"1Y Credit PD ({port_credit['portfolio_pd_pct']:.3f}%) > {pd_limit:.2f}%")
+                render_risk_gate_banner(
+                    "BREACH" if (sel_var_breach or sel_pd_breach) else "PASS",
+                    breach_reasons=sel_reasons,
+                    extra_note=f"Checked '{cr_port_choice}' against VaR limit -{var_limit:.2f}% and Credit PD limit {pd_limit:.2f}%.",
+                )
 
                 ck1, ck2, ck3, ck4 = st.columns(4)
                 ck1.metric("Portfolio Weighted 1Y PD", f"{port_credit.get('portfolio_pd_pct', 0.0):.3f}%")

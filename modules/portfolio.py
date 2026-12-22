@@ -5,7 +5,14 @@ import plotly.graph_objects as go
 from scipy.optimize import minimize
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, BANK_SECTORS, BENCHMARK_OPTIONS, get_bank_fundamentals, get_multiple_stock_data
+from utils.data import BANK_OPTIONS, BANK_SECTORS, BENCHMARK_OPTIONS, FNO_ELIGIBLE_BANKS, get_bank_fundamentals, get_multiple_stock_data
+from utils.loop import (
+    build_order_ticket,
+    compute_consensus_board,
+    evaluate_active_portfolio,
+    init_investor_loop,
+    set_loop_portfolio,
+)
 from utils.metrics import (
     DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
@@ -26,6 +33,7 @@ from utils.ui import (
     render_quant_extra_metrics,
     render_quant_params,
     render_retail_verdict,
+    render_risk_gate_banner,
     render_student_box,
     style_plotly_figure,
 )
@@ -137,7 +145,8 @@ def render(persona="All modules"):
         "Construct Long-Only, Long/Short (Short Selling), or Protective Long Put portfolios across PSU & Private banks with portfolio-level VaR and ES.",
     )
 
-    selected_assets = render_bank_universe_selector("portfolio", default_preset="Balanced (2 PSU + 2 Private)", min_banks=1)
+    loop = init_investor_loop()
+    selected_assets = render_bank_universe_selector("portfolio", default_preset="Active Loop Universe", min_banks=1)
     col_b, col_s = st.columns([1.2, 2.0])
     with col_b:
         benchmark_choice = st.selectbox(
@@ -229,9 +238,15 @@ def render(persona="All modules"):
             net_exposure=net_exposure,
         )
 
-        # Save weights in session_state for closed-loop Market & Credit Risk inspection
-        st.session_state["loop_portfolio_weights"] = dict(zip(prices.columns, weights))
-        st.session_state["loop_portfolio_strategy"] = strategy_family
+        # Sync portfolio weights & strategy into the unified investor_loop state
+        set_loop_portfolio(
+            dict(zip(prices.columns, weights)),
+            strategy_family,
+            f"{strategy_family} ({weight_mode})",
+            put_strike_pct=put_strike_pct,
+            put_tenor=put_tenor,
+        )
+        loop = init_investor_loop()
 
         base_port_returns = returns.dot(weights)
         put_summary = None
@@ -318,6 +333,23 @@ def render(persona="All modules"):
             rationale=f"Strategy: {strategy_family} ({weight_mode}) | Portfolio VaR 95%: {port_var_es.get('hist_var_95', 0):.2f}%, ES 95%: {port_var_es.get('hist_es_95', 0):.2f}%",
             label="Portfolio Strategy Signal",
         )
+
+        # Risk Gate check & NSE F&O short-sell / put feasibility check
+        board_df, credit_df = compute_consensus_board(prices, fund_df, loop)
+        eval_res = evaluate_active_portfolio(prices, credit_df, loop)
+        if eval_res is not None:
+            render_risk_gate_banner(
+                eval_res["gate_status"],
+                breach_reasons=eval_res["breach_reasons"],
+                extra_note=f"Capital ₹{loop['capital_inr']:,.0f} | VaR limit -{loop['max_var_95_pct']:.2f}% | PD limit {loop['max_pd_pct']:.2f}%",
+            )
+            if eval_res["non_fno_shorts"]:
+                st.warning(
+                    "NSE Execution Constraint: "
+                    + ", ".join(eval_res["non_fno_shorts"])
+                    + " are cash-segment only (not in NSE F&O); shorting requires SLB or a Nifty Bank futures/put proxy."
+                )
+        ticket_df = build_order_ticket(prices, board_df, loop)
 
         if persona == "Quant analyst":
             weight_str = ", ".join(f"{col}: {w*100:.1f}%" for col, w in zip(prices.columns, weights))
@@ -451,15 +483,18 @@ def render(persona="All modules"):
 
         if persona == "Retail investor":
             st.plotly_chart(fig_growth, width="stretch")
-            with st.expander("Advanced: Drawdown, BUY/SELL/HOLD Actions & Data Export", expanded=False):
+            with st.expander("Advanced: Drawdown, BUY/SELL/HOLD Actions, Order Ticket & Export", expanded=False):
                 st.plotly_chart(fig_dd, width="stretch")
                 st.subheader("Portfolio Allocation & Bank Actions")
                 st.dataframe(breakdown_df, width="stretch")
+                if not ticket_df.empty:
+                    st.subheader("Executable ₹ / Share Order Ticket")
+                    st.dataframe(ticket_df, width="stretch")
                 render_download_button(export_df, "investopedia_portfolio_performance.csv", "Download Portfolio CSV", key="dl_portfolio")
             return
 
         tab_perf, tab_alloc, tab_data = st.tabs(
-            ["Performance, Hedging & Drawdown", "Allocation & BUY/SELL/HOLD Actions", "Data & Export"]
+            ["Performance, Hedging & Drawdown", "Allocation, Actions & Order Ticket", "Data & Export"]
         )
 
         with tab_perf:
@@ -488,9 +523,13 @@ def render(persona="All modules"):
             with right_col:
                 st.subheader("Allocation & Investor Actions (BUY / SELL / HOLD)")
                 st.dataframe(breakdown_df, width="stretch")
+            if not ticket_df.empty:
+                st.subheader(f"Executable Order & Rebalance Ticket (Capital: ₹{loop['capital_inr']:,.0f})")
+                st.dataframe(ticket_df, width="stretch")
+                render_download_button(ticket_df, "portfolio_order_ticket.csv", "Download Order Ticket CSV", key="dl_port_ticket")
             render_student_box(
                 persona,
-                "Positive weights represent Long positions (profit when price rises); negative weights represent Short positions (profit when price falls).",
+                "Positive weights represent Long positions (profit when price rises); negative weights represent Short positions (profit when price falls). The Order Ticket converts weights into exact shares based on your Dashboard capital.",
             )
 
         with tab_data:

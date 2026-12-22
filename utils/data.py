@@ -46,6 +46,22 @@ BANK_SECTORS = {
 PSU_BANKS = [name for name, sec in BANK_SECTORS.items() if sec == "PSU"]
 PRIVATE_BANKS = [name for name, sec in BANK_SECTORS.items() if sec == "Private"]
 
+FNO_ELIGIBLE_BANKS = {
+    "Union Bank of India": True,
+    "State Bank of India": True,
+    "Indian Overseas Bank": False,
+    "Central Bank of India": False,
+    "Bank of Baroda": True,
+    "HDFC Bank": True,
+    "ICICI Bank": True,
+    "Axis Bank": True,
+    "Kotak Mahindra Bank": True,
+    "IndusInd Bank": True,
+    "Federal Bank": True,
+    "IDFC First Bank": True,
+    "Bandhan Bank": True,
+}
+
 TICKER_TO_BANK = {ticker: name for name, ticker in BANK_OPTIONS.items()}
 
 BENCHMARK_OPTIONS = {

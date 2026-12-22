@@ -36,7 +36,7 @@ def render(persona="All modules"):
     # ########## MAKE CHANGES HERE: ASSET SELECTION ##########
     # ============================================================
 
-    selected_assets = render_bank_universe_selector("analytics", default_preset="Balanced (2 PSU + 2 Private)", min_banks=1)
+    selected_assets = render_bank_universe_selector("analytics", default_preset="Active Loop Universe", min_banks=1)
     benchmark_choice = st.selectbox(
         "Benchmark Index",
         ["None"] + list(BENCHMARK_OPTIONS.keys()),

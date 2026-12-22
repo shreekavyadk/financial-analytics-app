@@ -7,6 +7,7 @@ from statsmodels.tsa.ardl import ARDL, UECM, ardl_select_order
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
+from utils.loop import record_model_signals
 from utils.metrics import compute_performance_metrics
 from utils.ui import (
     render_action_banner,
@@ -206,6 +207,7 @@ def render(persona="All modules"):
             ardl_reason = f"{dep_bank} trades near ARDL equilibrium (residual {last_resid:+.4f})"
 
         render_action_banner(ardl_action, rationale=ardl_reason, label="ARDL Equilibrium Signal")
+        record_model_signals("ardl", {dep_bank: ardl_action})
 
         if persona == "Quant analyst":
             render_quant_params(

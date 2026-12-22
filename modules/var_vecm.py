@@ -7,6 +7,7 @@ from statsmodels.tsa.vector_ar.vecm import VECM, coint_johansen, select_coint_ra
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
+from utils.loop import record_model_signals
 from utils.metrics import compute_performance_metrics
 from utils.ui import (
     render_action_banner,
@@ -36,7 +37,7 @@ def render(persona="All modules"):
         "Multivariate Vector Autoregression (VAR), Johansen Cointegration, VECM equilibrium dynamics, and explicit Buy/Sell/Hold signals.",
     )
 
-    selected_banks = render_bank_universe_selector("varvecm", default_preset="Balanced (2 PSU + 2 Private)", min_banks=2)
+    selected_banks = render_bank_universe_selector("varvecm", default_preset="Active Loop Universe", min_banks=2, sync_loop=False)
     c1, c2, c3, c4 = st.columns([1.2, 1.1, 1.0, 1.0])
     with c1:
         include_bench = st.selectbox(
@@ -155,6 +156,7 @@ def render(persona="All modules"):
                 }
             )
         signal_df = pd.DataFrame(signal_rows).set_index("Bank")
+        record_model_signals("var_vecm", signal_df["Action"].to_dict())
 
         if persona == "Quant analyst":
             render_quant_params(
