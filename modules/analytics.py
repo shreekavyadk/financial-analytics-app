@@ -4,14 +4,18 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_bank_fundamentals, get_multiple_stock_data
+from utils.data import BANK_OPTIONS, BANK_SECTORS, BENCHMARK_OPTIONS, get_bank_fundamentals, get_multiple_stock_data
 from utils.metrics import (
     DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
+    compute_bank_signal,
     compute_beta,
     compute_performance_metrics,
+    compute_portfolio_var_es,
 )
 from utils.ui import (
+    render_action_banner,
+    render_bank_universe_selector,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -25,26 +29,20 @@ from utils.ui import (
 def render(persona="All modules"):
     render_page_header(
         "Financial Analytics",
-        "Compare normalized performance, return distributions, rolling volatility, correlations, and market beta.",
+        "Compare normalized performance, return distributions, rolling volatility, correlations, market beta, and BUY/SELL/HOLD stances.",
     )
 
     # ============================================================
     # ########## MAKE CHANGES HERE: ASSET SELECTION ##########
     # ============================================================
 
-    col1, col2 = st.columns([2, 1])
-    with col1:
-        selected_assets = st.multiselect(
-            "Select Banks",
-            options=list(BANK_OPTIONS.keys()),
-            default=list(BANK_OPTIONS.keys()),
-        )
-    with col2:
-        benchmark_choice = st.selectbox(
-            "Benchmark Index",
-            ["None"] + list(BENCHMARK_OPTIONS.keys()),
-            index=2,
-        )
+    selected_assets = render_bank_universe_selector("analytics", default_preset="Balanced (2 PSU + 2 Private)", min_banks=1)
+    benchmark_choice = st.selectbox(
+        "Benchmark Index",
+        ["None"] + list(BENCHMARK_OPTIONS.keys()),
+        index=2,
+        key="analytics_bench",
+    )
 
     period, start_date, end_date, _ = render_period_controls("analytics", default_period="1y")
 
@@ -95,20 +93,25 @@ def render(persona="All modules"):
             )
 
         bench_series = returns[benchmark_choice] if benchmark_choice in returns.columns else None
+        fund_df = get_bank_fundamentals()
+        fund_idx = fund_df.set_index("Bank") if not fund_df.empty else pd.DataFrame()
         stat_rows = []
         for bank_name in bank_cols:
             r = returns[bank_name]
             m = compute_performance_metrics(r)
             beta_val = compute_beta(r, bench_series) if bench_series is not None else np.nan
-            var_95 = np.percentile(r * 100.0, 5)
+            pb = fund_idx.at[bank_name, "Price / Book"] if not fund_idx.empty and bank_name in fund_idx.index else np.nan
+            roe = fund_idx.at[bank_name, "ROE (%)"] if not fund_idx.empty and bank_name in fund_idx.index else np.nan
+            sig = compute_bank_signal(prices[bank_name], pb=pb, roe=roe)
             row_stat = {
                 "Bank": bank_name,
+                "Sector": BANK_SECTORS.get(bank_name, "PSU"),
+                "Action": sig["action"],
                 "Total Return (%)": round(m["total_return"], 2),
                 "Ann. Return (%)": round(m["annual_return"], 2),
                 "Ann. Volatility (%)": round(m["annual_volatility"], 2),
                 "Sharpe": round(m["sharpe_ratio"], 2),
                 "Max Drawdown (%)": round(m["max_drawdown"], 2),
-                "VaR 95% (Daily %)": round(var_95, 2),
                 "Skewness": round(float(r.skew()), 2),
                 "Kurtosis": round(float(r.kurtosis()), 2),
                 "Beta": round(beta_val, 2) if not np.isnan(beta_val) else None,
@@ -118,6 +121,16 @@ def render(persona="All modules"):
                 row_stat["Win Rate (%)"] = round(m["win_rate"], 1)
             stat_rows.append(row_stat)
         stats_df = pd.DataFrame(stat_rows).set_index("Bank")
+
+        eq_port_ret = returns[bank_cols].mean(axis=1)
+        eq_port_var_es = compute_portfolio_var_es(eq_port_ret)
+        buys = stats_df.index[stats_df["Action"] == "BUY"].tolist()
+        sells = stats_df.index[stats_df["Action"] == "SELL"].tolist()
+        render_action_banner(
+            f"{len(buys)} BUY · {len(sells)} SELL",
+            rationale=f"Equal-Wt Portfolio VaR 95%: {eq_port_var_es.get('hist_var_95', 0):.2f}%, ES 95%: {eq_port_var_es.get('hist_es_95', 0):.2f}%",
+            label="Cross-Bank Analytics Signal",
+        )
 
         if persona == "Retail investor":
             best_bank = stats_df["Total Return (%)"].idxmax()
@@ -163,10 +176,12 @@ def render(persona="All modules"):
 
         if persona == "Retail investor":
             st.plotly_chart(fig_norm, width="stretch")
-            summary_cols = st.columns(len(bank_cols))
-            for ui_col, bank_name in zip(summary_cols, bank_cols):
-                m = compute_performance_metrics(returns[bank_name])
-                ui_col.metric(bank_name, f"₹{prices[bank_name].iloc[-1]:,.2f}", f"{m['total_return']:+.2f}%")
+            for start in range(0, len(bank_cols), 5):
+                chunk = bank_cols[start : start + 5]
+                summary_cols = st.columns(len(chunk))
+                for ui_col, bank_name in zip(summary_cols, chunk):
+                    m = compute_performance_metrics(returns[bank_name])
+                    ui_col.metric(bank_name, f"₹{prices[bank_name].iloc[-1]:,.2f}", f"{m['total_return']:+.2f}% · {stats_df.at[bank_name, 'Action']}")
             with st.expander("Advanced: Risk Statistics, Correlation & Data Export", expanded=False):
                 st.dataframe(stats_df, width="stretch")
                 render_download_button(prices, "psu_bank_historical_prices.csv", "Download Historical Prices CSV", key="dl_analytics")
@@ -189,14 +204,16 @@ def render(persona="All modules"):
                 "Rebasing every bank to 100 on the first day lets you compare percentage growth fairly—regardless of whether a share costs ₹30 or ₹1,000.",
             )
 
-            summary_cols = st.columns(len(bank_cols))
-            for ui_col, bank_name in zip(summary_cols, bank_cols):
-                m = compute_performance_metrics(returns[bank_name])
-                ui_col.metric(
-                    bank_name,
-                    f"₹{prices[bank_name].iloc[-1]:,.2f}",
-                    f"{m['total_return']:+.2f}%",
-                )
+            for start in range(0, len(bank_cols), 5):
+                chunk = bank_cols[start : start + 5]
+                summary_cols = st.columns(len(chunk))
+                for ui_col, bank_name in zip(summary_cols, chunk):
+                    m = compute_performance_metrics(returns[bank_name])
+                    ui_col.metric(
+                        f"{bank_name} ({BANK_SECTORS.get(bank_name, '')})",
+                        f"₹{prices[bank_name].iloc[-1]:,.2f}",
+                        f"{m['total_return']:+.2f}% · {stats_df.at[bank_name, 'Action']}",
+                    )
 
         with tab_vol:
             fig_returns = px.line(
@@ -281,11 +298,15 @@ def render(persona="All modules"):
                 "Correlation ranges from -1 to +1. Values close to +1 mean two banks usually move together—limiting diversification benefits compared with combining less correlated assets.",
             )
 
-            st.subheader("Return & Risk Statistics")
+            st.subheader("Return, Risk & Action Statistics")
+            st.caption(
+                f"Portfolio-level Equal-Weight Tail Risk — 95% VaR: {eq_port_var_es.get('hist_var_95', 0):.2f}%, "
+                f"95% ES (CVaR): {eq_port_var_es.get('hist_es_95', 0):.2f}%."
+            )
             st.dataframe(stats_df, width="stretch")
             render_student_box(
                 persona,
-                "VaR 95% estimates a bad-day loss threshold (exceeded ~5% of days). Negative skewness or high kurtosis (>3) warns of occasional sharp drops.",
+                "Negative skewness or high kurtosis (>3) warns of occasional sharp drops. Portfolio-level VaR and ES measure combined portfolio tail risk rather than isolated single-stock swings.",
             )
 
         with tab_season:

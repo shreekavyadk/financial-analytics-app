@@ -12,6 +12,7 @@ from utils.metrics import (
     compute_performance_metrics,
 )
 from utils.ui import (
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -115,6 +116,23 @@ def render(persona="All modules"):
         latest_z = float(z_score.dropna().iloc[-1])
 
         coint_label = "Cointegrated (p < 0.05)" if p_value < 0.05 else "Weak / Not Cointegrated"
+        if latest_z <= -entry_z:
+            pair_action = f"BUY {bank_a} / SELL (Short) {bank_b}"
+            pair_reason = f"Spread Z-score {latest_z:+.2f} <= -{entry_z:.1f} (mean reversion long spread)"
+        elif latest_z >= entry_z:
+            pair_action = f"SELL (Short) {bank_a} / BUY {bank_b}"
+            pair_reason = f"Spread Z-score {latest_z:+.2f} >= +{entry_z:.1f} (mean reversion short spread)"
+        elif float(active_pos.iloc[-1]) == 1.0:
+            pair_action = f"HOLD Long Spread (Long {bank_a} / Short {bank_b})"
+            pair_reason = f"Spread Z-score {latest_z:+.2f} approaching exit ±{exit_z:.1f}"
+        elif float(active_pos.iloc[-1]) == -1.0:
+            pair_action = f"HOLD Short Spread (Short {bank_a} / Long {bank_b})"
+            pair_reason = f"Spread Z-score {latest_z:+.2f} approaching exit ±{exit_z:.1f}"
+        else:
+            pair_action = "HOLD (Flat / No Trade)"
+            pair_reason = f"Spread Z-score {latest_z:+.2f} inside ±{entry_z:.1f} entry bands"
+
+        render_action_banner(pair_action, rationale=pair_reason, label="Pairs Trade Signal")
 
         if persona == "Quant analyst":
             render_quant_params(

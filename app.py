@@ -2,8 +2,9 @@ import importlib
 
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, get_data_last_updated
-from utils.ui import inject_custom_css, render_footer, render_page_header
+from modules.dashboard import render_closed_loop_dashboard
+from utils.data import BANK_OPTIONS, PRIVATE_BANKS, PSU_BANKS, get_data_last_updated
+from utils.ui import inject_custom_css, render_footer, render_nmims_authors_block
 
 
 # ============================================================
@@ -11,7 +12,7 @@ from utils.ui import inject_custom_css, render_footer, render_page_header
 # ============================================================
 
 st.set_page_config(
-    page_title="PSU Bank Analytics | Bank Lens",
+    page_title="PSU & Private Bank Analytics | Investopedia",
     page_icon="🏦",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -33,9 +34,10 @@ PAGES = {
     "Bank Screener & Scanner": "bank_screener",
     "Portfolio Analysis": "portfolio",
     "Efficient Frontier & Monte Carlo": "risk_frontier",
+    "VAR & VECM Modelling": "var_vecm",
+    "ARDL Modelling": "ardl",
     "Pairs Trading Lab": "pairs_trading",
     "GARCH Modelling": "garch",
-    "ARDL Modelling": "ardl",
     "Algorithmic Trading": "algorithmic_trading",
     "Moving Averages": "moving_averages",
     "Financial Analytics": "analytics",
@@ -45,23 +47,24 @@ PERSONAS = {
     "Student": {
         "slug": "student",
         "badge": "Student Learning Mode",
-        "home_title": "Bank Lens | Student Learning Workspace",
-        "home_subtitle": "Built for finance students learning how returns, portfolios, volatility models, and moving averages work in practice.",
+        "home_title": "Investopedia | Student Learning Workspace",
+        "home_subtitle": "Built for finance students learning closed-loop investing across portfolio strategies, market & credit risk, VAR/VECM, ARDL, and GARCH.",
         "pages": [
             "Home",
             "Financial Analytics",
             "Portfolio Analysis",
             "Efficient Frontier & Monte Carlo",
-            "GARCH Modelling",
+            "VAR & VECM Modelling",
             "ARDL Modelling",
+            "GARCH Modelling",
             "Moving Averages",
         ],
     },
     "Retail investor": {
         "slug": "retail",
         "badge": "Retail Investor Mode",
-        "home_title": "Bank Lens | Retail Investor Desk",
-        "home_subtitle": "Designed for individual investors seeking plain-English valuation, trend, and risk verdicts before diving into numbers.",
+        "home_title": "Investopedia | Retail Investor Desk",
+        "home_subtitle": "Designed for individual investors seeking plain-English BUY/SELL/HOLD verdicts, valuation checks, and hedged portfolios.",
         "pages": [
             "Home",
             "Bank Screener & Scanner",
@@ -72,23 +75,25 @@ PERSONAS = {
     "Bank analyst": {
         "slug": "bank",
         "badge": "Bank Analyst Mode",
-        "home_title": "Bank Lens | PSU Bank Analyst Workbench",
-        "home_subtitle": "Tailored for banking and equity analysts reviewing valuation multiples, risk metrics, and volatility regimes.",
+        "home_title": "Investopedia | Bank Analyst Workbench",
+        "home_subtitle": "Tailored for banking and equity analysts reviewing PSU & Private bank multiples, VAR/VECM spillovers, and GARCH volatility.",
         "pages": [
             "Home",
             "Bank Screener & Scanner",
             "Financial Analytics",
+            "VAR & VECM Modelling",
             "GARCH Modelling",
         ],
     },
     "Quant analyst": {
         "slug": "quant",
         "badge": "Quant Research Mode",
-        "home_title": "Bank Lens | Quantitative Research Lab",
-        "home_subtitle": "Built for quantitative researchers testing systematic strategies, cointegration pairs, GARCH models, and risk-adjusted metrics.",
+        "home_title": "Investopedia | Quantitative Research Lab",
+        "home_subtitle": "Built for quantitative researchers testing Long/Short, Protective Put, VAR/VECM, Pairs, GARCH, and Merton credit risk models.",
         "pages": [
             "Home",
             "Algorithmic Trading",
+            "VAR & VECM Modelling",
             "Pairs Trading Lab",
             "GARCH Modelling",
             "Efficient Frontier & Monte Carlo",
@@ -98,16 +103,17 @@ PERSONAS = {
     "All modules": {
         "slug": "all",
         "badge": "Full Suite Access",
-        "home_title": "Bank Lens | Indian PSU Bank Analytics",
-        "home_subtitle": "Open-access workspace showing every analytical module, screener, and quantitative lab across tracked PSU banks.",
+        "home_title": "Investopedia | Closed-Loop Bank Analytics",
+        "home_subtitle": "End-to-end closed-loop analytics across 5 PSU and 8 Private banks — from screening and econometrics to hedged portfolios and risk.",
         "pages": [
             "Home",
             "Bank Screener & Scanner",
             "Portfolio Analysis",
             "Efficient Frontier & Monte Carlo",
+            "VAR & VECM Modelling",
+            "ARDL Modelling",
             "Pairs Trading Lab",
             "GARCH Modelling",
-            "ARDL Modelling",
             "Algorithmic Trading",
             "Moving Averages",
             "Financial Analytics",
@@ -134,47 +140,52 @@ ROLE_ALIASES = {
 CARD_META = {
     "Bank Screener & Scanner": (
         "🏛️ Bank Screener & Scanner",
-        "Compare P/B, P/E, ROE, dividend yield, technical trend regimes, and Nifty Bank relative strength.",
+        "Compare 5 PSU and 8 Private bank valuations, technical trend regimes, relative strength, and BUY/SELL/HOLD signals.",
         "btn_screener",
     ),
     "Portfolio Analysis": (
         "📈 Portfolio Analysis",
-        "Build equal, risk-parity, custom-weighted, or optimized portfolios with drawdown and benchmark tracking.",
+        "Build Long-Only, Long/Short (Short Selling), or Protective Long Put portfolios with portfolio-level VaR and ES.",
         "btn_portfolio",
     ),
     "Efficient Frontier & Monte Carlo": (
-        "🎯 Efficient Frontier & Monte Carlo",
-        "Simulate thousands of Markowitz portfolios, Monte Carlo price cones, and VaR / Expected Shortfall (CVaR).",
+        "🎯 Efficient Frontier, VaR/ES & Credit",
+        "Simulate Markowitz frontiers, Long/Short & Long Put mixes, Portfolio VaR/ES, and Merton structural Credit Risk.",
         "btn_frontier",
     ),
-    "Pairs Trading Lab": (
-        "⚖️ Pairs Trading Lab",
-        "Run Engle-Granger cointegration tests, spread Z-scores, and mean-reversion backtests across bank pairs.",
-        "btn_pairs",
-    ),
-    "GARCH Modelling": (
-        "📉 GARCH Modelling",
-        "Estimate GARCH, EGARCH, and GJR-GARCH conditional volatility with multi-step volatility forecasts.",
-        "btn_garch",
+    "VAR & VECM Modelling": (
+        "🔗 VAR & VECM Modelling",
+        "Run multivariate VAR, Johansen cointegration, VECM dynamics, IRF/FEVD, and model-driven BUY/SELL/HOLD calls.",
+        "btn_var_vecm",
     ),
     "ARDL Modelling": (
         "📐 ARDL Modelling",
         "Estimate Autoregressive Distributed Lag models, Pesaran Bounds Tests, and Error Correction dynamics.",
         "btn_ardl",
     ),
+    "Pairs Trading Lab": (
+        "⚖️ Pairs Trading Lab",
+        "Run Engle-Granger cointegration tests, spread Z-scores, and long/short mean-reversion backtests.",
+        "btn_pairs",
+    ),
+    "GARCH Modelling": (
+        "📉 GARCH Modelling",
+        "Estimate GARCH, EGARCH, and GJR-GARCH conditional volatility with multi-step forecasts and regime calls.",
+        "btn_garch",
+    ),
     "Algorithmic Trading": (
         "🤖 Algorithmic Trading",
-        "Backtest SMA, EMA, RSI, and MACD strategies with transaction costs, trade logs, and parameter heatmaps.",
+        "Backtest SMA, EMA, RSI, and MACD strategies with transaction costs, BUY/SELL/HOLD calls, and parameter heatmaps.",
         "btn_algo",
     ),
     "Moving Averages": (
         "📊 Moving Averages",
-        "Analyze price trends with interactive candlesticks, SMA overlays, volume bars, and custom date ranges.",
+        "Analyze price trends with interactive candlesticks, SMA overlays, volume bars, and BUY/SELL/HOLD trend signals.",
         "btn_sma",
     ),
     "Financial Analytics": (
         "🔍 Financial Analytics",
-        "Compare normalized bank performance, rolling volatility, correlations, beta, and calendar seasonality.",
+        "Compare normalized bank performance, rolling volatility, correlations, beta, seasonality, and risk stances.",
         "btn_analytics",
     ),
 }
@@ -188,9 +199,9 @@ def _resolve_persona_from_query():
 
 
 if "persona" not in st.session_state:
-    st.session_state["persona"] = _resolve_persona_from_query() or "Student"
+    st.session_state["persona"] = _resolve_persona_from_query() or "All modules"
 elif st.session_state["persona"] not in PERSONAS:
-    st.session_state["persona"] = "Student"
+    st.session_state["persona"] = "All modules"
 
 current_slug = PERSONAS[st.session_state["persona"]]["slug"]
 if st.query_params.get("role") != current_slug:
@@ -208,8 +219,8 @@ def _navigate_to(page_name):
     st.session_state["nav_page"] = page_name
 
 
-st.sidebar.markdown("## 🏦 Bank Lens")
-st.sidebar.caption("Indian PSU Bank Analytics Suite")
+st.sidebar.markdown("## 🏦 Investopedia")
+st.sidebar.caption("Closed-Loop Indian Bank Analytics")
 
 selected_persona = st.sidebar.selectbox(
     "Who are you?",
@@ -231,9 +242,16 @@ selected_page = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.markdown("**Tracked Banks (NSE)**")
-for bank_name, ticker in BANK_OPTIONS.items():
-    st.sidebar.markdown(f"- **{bank_name}** (`{ticker}`)")
+with st.sidebar.expander(f"Tracked Banks ({len(PSU_BANKS)} PSU + {len(PRIVATE_BANKS)} Private)", expanded=False):
+    st.markdown("**PSU Banks (5)**")
+    for bank_name in PSU_BANKS:
+        st.markdown(f"- **{bank_name}** (`{BANK_OPTIONS[bank_name]}`)")
+    st.markdown("**Private Sector Banks (8)**")
+    for bank_name in PRIVATE_BANKS:
+        st.markdown(f"- **{bank_name}** (`{BANK_OPTIONS[bank_name]}`)")
+
+st.sidebar.divider()
+render_nmims_authors_block(st.sidebar)
 
 # ============================================================
 # ########## END CUSTOMIZATION ZONE ##########
@@ -241,46 +259,23 @@ for bank_name, ticker in BANK_OPTIONS.items():
 
 
 if selected_page == "Home":
-    persona_cfg = PERSONAS[selected_persona]
-    render_page_header(
-        persona_cfg["home_title"],
-        persona_cfg["home_subtitle"],
-        badge=persona_cfg["badge"],
+    render_closed_loop_dashboard(
+        selected_persona,
+        PERSONAS[selected_persona],
+        allowed_pages,
+        _navigate_to,
+        CARD_META,
     )
-
-    pills_html = "".join(
-        f'<span class="fina-pill">🏛️ <strong>{name}</strong> &middot; {ticker}</span>'
-        for name, ticker in BANK_OPTIONS.items()
-    )
-    st.markdown(pills_html, unsafe_allow_html=True)
-    st.write("")
-
-    st.subheader("Your Workspace Modules")
-
-    module_pages = [p for p in allowed_pages if p != "Home"]
-    cards = [CARD_META[p] + (p,) for p in module_pages if p in CARD_META]
-
-    for row_start in range(0, len(cards), 3):
-        cols = st.columns(3)
-        for col, (title, desc, btn_key, target) in zip(cols, cards[row_start : row_start + 3]):
-            with col:
-                st.markdown(
-                    f'<div class="fina-card"><h3>{title}</h3><p>{desc}</p></div>',
-                    unsafe_allow_html=True,
-                )
-                st.button(
-                    f"Open {target}",
-                    key=btn_key,
-                    width="stretch",
-                    on_click=_navigate_to,
-                    args=(target,),
-                )
+    st.divider()
+    c_l, c_mid, c_r = st.columns([1.2, 1.6, 1.2])
+    with c_mid:
+        render_nmims_authors_block()
 
 else:
     top_col1, top_col2 = st.columns([1, 4])
     with top_col1:
         st.button(
-            "← Back to Home",
+            "← Back to Dashboard",
             key="btn_back_home",
             width="stretch",
             on_click=_navigate_to,
@@ -288,7 +283,7 @@ else:
         )
     with top_col2:
         st.caption(
-            f"Role: **{selected_persona}**  ·  Current Module: **{selected_page}**  ·  Use the sidebar or Home to switch modules."
+            f"Role: **{selected_persona}**  ·  Current Module: **{selected_page}**  ·  Use the sidebar or Dashboard to complete the investor loop."
         )
     importlib.import_module(f"modules.{PAGES[selected_page]}").render(selected_persona)
 

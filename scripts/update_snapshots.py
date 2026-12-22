@@ -33,10 +33,10 @@ fund = d.get_bank_fundamentals(force_refresh=True)
 old = d._load_fundamentals_snapshot()
 if not old.empty:
     fund = fund.set_index("Bank")
-    fund = fund.combine_first(old[fund.columns]) if set(fund.columns) <= set(old.columns) else fund
+    common_cols = [c for c in fund.columns if c in old.columns]
+    if common_cols:
+        fund[common_cols] = fund[common_cols].combine_first(old[common_cols])
     fund = fund.reset_index()
-    cols = ["Bank"] + [c for c in old.reset_index().columns if c != "Bank"]
-    fund = fund[[c for c in cols if c in fund.columns]]
 if fund["Price (₹)"].isna().any():
     print("FAILED  fundamentals: some banks have no price")
     failed.append("fundamentals")

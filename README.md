@@ -1,6 +1,6 @@
-# Bank Lens | Indian PSU Bank Analytics
+# Investopedia | Indian PSU & Private Bank Analytics
 
-An interactive financial analytics application built with Python and Streamlit for **Union Bank of India** (`UNIONBANK.NS`), **State Bank of India** (`SBIN.NS`), **Indian Overseas Bank** (`IOB.NS`), and **Central Bank of India** (`CENTRALBK.NS`).
+An interactive closed-loop financial analytics application built with Python and Streamlit covering **5 PSU Banks** (`SBIN.NS`, `UNIONBANK.NS`, `IOB.NS`, `CENTRALBK.NS`, `BANKBARODA.NS`) and **8 Private Sector Banks** (`HDFCBANK.NS`, `ICICIBANK.NS`, `AXISBANK.NS`, `KOTAKBANK.NS`, `INDUSINDBK.NS`, `FEDERALBNK.NS`, `IDFCFIRSTB.NS`, `BANDHANBNK.NS`).
 
 ## Modules
 

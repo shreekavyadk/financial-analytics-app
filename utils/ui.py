@@ -1,7 +1,22 @@
+import base64
 from datetime import date, timedelta
 from html import escape
+from pathlib import Path
 import pandas as pd
 import streamlit as st
+
+from utils.data import BANK_OPTIONS, PRIVATE_BANKS, PSU_BANKS
+
+AUTHORS = [
+    "Ashika Sharma",
+    "Nitika Jindal",
+    "Niyati Bagherwal",
+    "Shree Kavya D K",
+    "Shriya Gowlikar",
+    "Vamsi Krishna M",
+]
+
+NMIMS_LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "nmims_logo.png"
 
 COLOR_PALETTE = [
     "#38BDF8",  # Sky
@@ -159,6 +174,59 @@ def inject_custom_css():
             color: #94A3B8;
             font-size: 0.8rem;
             line-height: 1.5;
+        }
+        .fina-action-banner {
+            border-radius: 12px;
+            padding: 0.75rem 1rem;
+            margin: 0.5rem 0 0.9rem 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        .fina-action-buy {
+            background: rgba(16, 185, 129, 0.14);
+            border: 1px solid rgba(52, 211, 153, 0.4);
+            color: #6EE7B7;
+        }
+        .fina-action-sell {
+            background: rgba(244, 63, 94, 0.14);
+            border: 1px solid rgba(251, 113, 133, 0.4);
+            color: #FDA4AF;
+        }
+        .fina-action-hold {
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(251, 191, 36, 0.4);
+            color: #FDE68A;
+        }
+        .fina-credits-box {
+            background: rgba(17, 24, 39, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            border-radius: 12px;
+            padding: 0.75rem 0.85rem;
+            margin-top: 0.4rem;
+        }
+        .fina-logo-wrap {
+            background: #FFFFFF;
+            border-radius: 8px;
+            padding: 0.45rem 0.65rem;
+            margin-bottom: 0.55rem;
+            text-align: center;
+        }
+        .fina-authors-title {
+            font-size: 0.74rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #38BDF8;
+            font-weight: 700;
+            margin-bottom: 0.3rem;
+        }
+        .fina-authors-list {
+            font-size: 0.8rem;
+            color: #E2E8F0;
+            line-height: 1.45;
+            margin: 0;
         }
         </style>
         """,
@@ -392,18 +460,116 @@ def render_quant_extra_metrics(persona, metrics, extra_items=None):
         col_ui.metric(label, val)
 
 
+def render_action_banner(action, rationale=None, label="Investor Strategy Signal"):
+    """Render an explicit BUY / SELL / HOLD investor action banner."""
+    upper = str(action).upper()
+    if "BUY" in upper or "LONG" in upper:
+        cls = "fina-action-buy"
+    elif "SELL" in upper or "SHORT" in upper or "REDUCE" in upper:
+        cls = "fina-action-sell"
+    else:
+        cls = "fina-action-hold"
+    reason_html = f"<span>{escape(rationale)}</span>" if rationale else ""
+    st.markdown(
+        f'<div class="fina-action-banner {cls}">'
+        f"<strong>{escape(label)}: {escape(str(action))}</strong>"
+        f"{reason_html}"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_bank_universe_selector(key_prefix, default_preset="All 13 Banks", min_banks=1):
+    """Render PSU / Private / All / Custom bank combination controls, synced across session_state."""
+    presets = ["All 13 Banks", "5 PSU Banks", "8 Private Banks", "Balanced (2 PSU + 2 Private)", "Custom"]
+    preset_idx = presets.index(default_preset) if default_preset in presets else 0
+    all_names = list(BANK_OPTIONS.keys())
+    balanced_default = PSU_BANKS[:2] + PRIVATE_BANKS[:2]
+
+    p_col, m_col = st.columns([1.2, 2.3])
+    with p_col:
+        preset = st.selectbox(
+            "Bank Combination",
+            presets,
+            index=preset_idx,
+            key=f"{key_prefix}_preset",
+        )
+
+    if preset == "All 13 Banks":
+        preset_list = all_names
+    elif preset == "5 PSU Banks":
+        preset_list = list(PSU_BANKS)
+    elif preset == "8 Private Banks":
+        preset_list = list(PRIVATE_BANKS)
+    elif preset == "Balanced (2 PSU + 2 Private)":
+        preset_list = balanced_default
+    else:
+        saved = [b for b in st.session_state.get("loop_banks", balanced_default) if b in all_names]
+        preset_list = saved if len(saved) >= min_banks else all_names[: max(min_banks, 4)]
+
+    with m_col:
+        if preset == "Custom":
+            selected = st.multiselect(
+                "Select Banks (PSU & Private)",
+                options=all_names,
+                default=preset_list,
+                key=f"{key_prefix}_custom_banks",
+            )
+        else:
+            selected = st.multiselect(
+                "Selected Banks (PSU & Private)",
+                options=all_names,
+                default=preset_list,
+                key=f"{key_prefix}_banks_{preset}",
+            )
+
+    if selected:
+        st.session_state["loop_banks"] = selected
+    return selected
+
+
+def render_nmims_authors_block(container=None):
+    """Render the NMIMS logo directly above the app Authors list."""
+    target = container if container is not None else st
+    logo_html = ""
+    if NMIMS_LOGO_PATH.exists():
+        b64 = base64.b64encode(NMIMS_LOGO_PATH.read_bytes()).decode("ascii")
+        logo_html = (
+            '<div class="fina-logo-wrap">'
+            f'<img src="data:image/png;base64,{b64}" alt="NMIMS Logo" '
+            'style="max-width:100%; height:auto; max-height:72px;" />'
+            "</div>"
+        )
+    authors_lines = "<br>".join(escape(a) for a in AUTHORS)
+    target.markdown(
+        f"""
+        <div class="fina-credits-box">
+            {logo_html}
+            <div class="fina-authors-title">Authors</div>
+            <p class="fina-authors-list">{authors_lines}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_footer(last_updated, bank_count, extra_source=None):
     """Render a consistent short footer on every page."""
     source_text = "Yahoo Finance (yfinance) & NSE EOD snapshots"
     if extra_source:
         source_text = f"{source_text}; {extra_source}"
+    coverage_note = (
+        f"Covers {bank_count} banks ({len(PSU_BANKS)} PSU, {len(PRIVATE_BANKS)} Private), so rankings are indicative."
+        if bank_count == len(BANK_OPTIONS)
+        else f"Covers {bank_count} banks, so rankings are indicative."
+    )
     st.divider()
     st.markdown(
         f'<div class="fina-footer">'
         f"Data source: {escape(source_text)} &middot; "
         f"Last updated: {escape(str(last_updated))} &middot; "
         f"For learning only, not investment advice &middot; "
-        f"Covers {bank_count} banks, so rankings are indicative."
+        f"{escape(coverage_note)}"
         f"</div>",
         unsafe_allow_html=True,
     )

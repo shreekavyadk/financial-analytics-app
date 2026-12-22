@@ -5,13 +5,20 @@ import plotly.graph_objects as go
 from scipy.optimize import minimize
 import streamlit as st
 
-from utils.data import BANK_OPTIONS, get_multiple_stock_data
+from utils.data import BANK_OPTIONS, BANK_SECTORS, get_bank_fundamentals, get_multiple_stock_data
 from utils.metrics import (
     DEFAULT_RISK_FREE_RATE,
     TRADING_DAYS_PER_YEAR,
+    compute_merton_credit_risk,
     compute_performance_metrics,
+    compute_portfolio_credit_risk,
+    compute_portfolio_var_es,
+    compute_protective_put_overlay,
+    optimize_long_short_weights,
 )
 from utils.ui import (
+    render_action_banner,
+    render_bank_universe_selector,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -25,8 +32,8 @@ from utils.ui import (
 
 def _portfolio_stats(weights, mean_ann, cov_ann):
     ret = float(np.dot(weights, mean_ann))
-    vol = float(np.sqrt(np.dot(weights.T, np.dot(cov_ann, weights))))
-    sharpe = (ret - DEFAULT_RISK_FREE_RATE) / vol if vol > 0 else 0.0
+    vol = float(np.sqrt(max(1e-12, np.dot(weights.T, np.dot(cov_ann, weights)))))
+    sharpe = (ret - DEFAULT_RISK_FREE_RATE * float(np.sum(weights))) / vol if vol > 0 else 0.0
     return ret, vol, sharpe
 
 
@@ -54,26 +61,35 @@ def _simulate_gbm_paths(daily_returns, horizon_days, n_sims, seed=42):
     return np.exp(log_paths) * 100.0  # Start at Base = 100
 
 
+def _strategy_action(sharpe, max_dd, name):
+    if "Long Put" in name:
+        return "BUY + HEDGE (Long Put)"
+    if "Long/Short" in name:
+        return "BUY LONG / SHORT SELL"
+    if sharpe >= 0.75 and max_dd > -30.0:
+        return "BUY"
+    if sharpe < 0.0:
+        return "SELL / REDUCE"
+    return "HOLD"
+
+
 def render(persona="All modules"):
     render_page_header(
-        "Efficient Frontier & Monte Carlo Lab",
-        "Explore Markowitz risk-return trade-offs, Risk Parity weights, Monte Carlo projections, and VaR / CVaR.",
+        "Efficient Frontier, Portfolio Risk & Credit Lab",
+        "Optimize Markowitz, Long/Short, and Protective Long Put portfolios alongside portfolio-level VaR/ES and Merton Credit Risk.",
     )
 
-    col1, col2 = st.columns([2, 1])
-    with col1:
-        selected_banks = st.multiselect(
-            "Select PSU Banks",
-            options=list(BANK_OPTIONS.keys()),
-            default=list(BANK_OPTIONS.keys()),
-        )
-    with col2:
-        n_portfolios = st.slider("Simulated Portfolios", 500, 5000, 2500, step=500)
+    selected_banks = render_bank_universe_selector("frontier", default_preset="Balanced (2 PSU + 2 Private)", min_banks=2)
+    c_sim, c_ls = st.columns([1.2, 1.8])
+    with c_sim:
+        n_portfolios = st.slider("Simulated Portfolios", 500, 5000, 2500, step=500, key="ef_n_port")
+    with c_ls:
+        put_strike_pct = st.slider("Protective Long Put Strike (%)", 85, 100, 95, key="ef_put_strike") / 100.0
 
     period, start_date, end_date, _ = render_period_controls("frontier", default_period="2y")
 
     if len(selected_banks) < 2:
-        st.info("Select at least two banks to compute an efficient frontier.")
+        st.info("Select at least two banks to compute an efficient frontier and portfolio risk.")
         return
 
     try:
@@ -107,13 +123,47 @@ def render(persona="All modules"):
         w_equal = np.array([1.0 / n_assets] * n_assets)
         inv_vols = 1.0 / np.maximum(returns.std().values, 1e-8)
         w_risk_parity = inv_vols / inv_vols.sum()
+        w_long_short = optimize_long_short_weights(returns, mode="Long/Short Max Sharpe", max_short=0.40, net_exposure=1.0)
 
-        special_portfolios = {
+        # Build return series for each portfolio strategy (including Protective Long Put overlay)
+        max_sharpe_ret_series = returns.dot(w_max_sharpe)
+        long_put_ret_series, put_info = compute_protective_put_overlay(
+            max_sharpe_ret_series,
+            strike_pct=put_strike_pct,
+            tenor_days=21,
+        )
+
+        # Check if user built custom/active portfolio weights in Portfolio Analysis
+        saved_w_map = st.session_state.get("loop_portfolio_weights", {})
+        if saved_w_map and all(c in saved_w_map for c in prices.columns):
+            w_user = np.array([saved_w_map[c] for c in prices.columns], dtype=float)
+        else:
+            w_user = w_equal
+
+        portfolio_series_map = {
+            "Active / Equal Portfolio": (returns.dot(w_user), w_user),
+            "Max Sharpe (Long-Only)": (max_sharpe_ret_series, w_max_sharpe),
+            "Min Variance (Long-Only)": (returns.dot(w_min_var), w_min_var),
+            "Risk Parity (Inv. Vol)": (returns.dot(w_risk_parity), w_risk_parity),
+            "Long/Short (Short Selling)": (returns.dot(w_long_short), w_long_short),
+            f"Protective Long Put ({int(put_strike_pct*100)}%)": (long_put_ret_series, w_max_sharpe),
+        }
+
+        special_markers = {
             "Max Sharpe": (w_max_sharpe, "#34D399", "star"),
             "Min Variance": (w_min_var, "#38BDF8", "diamond"),
-            "Risk Parity (Inv. Vol)": (w_risk_parity, "#FBBF24", "triangle-up"),
+            "Risk Parity": (w_risk_parity, "#FBBF24", "triangle-up"),
             "Equal Weight": (w_equal, "#F472B6", "circle"),
+            "Long/Short": (w_long_short, "#A78BFA", "cross"),
         }
+
+        ms_perf = compute_performance_metrics(max_sharpe_ret_series)
+        ms_var_es = compute_portfolio_var_es(max_sharpe_ret_series)
+        render_action_banner(
+            _strategy_action(ms_perf["sharpe_ratio"], ms_perf["max_drawdown"], "Max Sharpe"),
+            rationale=f"Max Sharpe Portfolio: {ms_perf['annual_return']:.1f}% ann. return | Portfolio VaR 95%: {ms_var_es['hist_var_95']:.2f}%, ES 95%: {ms_var_es['hist_es_95']:.2f}%",
+            label="Optimal Portfolio Recommendation",
+        )
 
         if persona == "Quant analyst":
             render_quant_params(
@@ -121,28 +171,38 @@ def render(persona="All modules"):
                 {
                     "Banks": ", ".join(prices.columns),
                     "Simulated Portfolios": n_portfolios,
+                    "Long/Short Bounds": "[-40%, +80%], Net=100%",
+                    "Long Put Strike / Tenor": f"{int(put_strike_pct*100)}% / 21D",
                     "Risk-Free Rate": f"{DEFAULT_RISK_FREE_RATE * 100:.2f}%",
-                    "Trading Days / Yr": TRADING_DAYS_PER_YEAR,
                     "Observations": len(returns),
-                    "Optimizer": "SLSQP (long-only, sum=1)",
                 },
             )
-            max_sharpe_perf = compute_performance_metrics(returns.dot(w_max_sharpe))
-            render_quant_extra_metrics(persona, max_sharpe_perf)
+            render_quant_extra_metrics(
+                persona,
+                ms_perf,
+                extra_items=[
+                    ("Portfolio VaR 95%", f"{ms_var_es['hist_var_95']:.2f}%"),
+                    ("Portfolio ES 95%", f"{ms_var_es['hist_es_95']:.2f}%"),
+                ],
+            )
 
         if persona == "Retail investor":
-            r_ms, v_ms, s_ms = _portfolio_stats(w_max_sharpe, mean_ann, cov_ann)
+            r_ms, v_ms, _ = _portfolio_stats(w_max_sharpe, mean_ann, cov_ann)
             r_mv, v_mv, _ = _portfolio_stats(w_min_var, mean_ann, cov_ann)
             render_retail_verdict(
                 persona,
                 valuation=f"{len(prices.columns)} banks combined",
-                trend=f"Best historical mix (Max Sharpe): {r_ms * 100:.1f}% ann. return",
-                risk=f"Vol range {v_mv * 100:.1f}% (Min Var) to {v_ms * 100:.1f}% (Max Sharpe)",
-                summary="Compare optimal risk-return mixes below and expand Advanced for Monte Carlo projections and VaR / CVaR tables.",
+                trend=f"Max Sharpe: {r_ms * 100:.1f}% ann. return",
+                risk=f"Portfolio 95% VaR {ms_var_es['hist_var_95']:.2f}% | ES {ms_var_es['hist_es_95']:.2f}%",
+                summary="Explore the risk-return frontier below, then check the Market & Credit Risk tab for Portfolio VaR/ES and Merton Default Risk.",
             )
 
-        tab_ef, tab_mc, tab_var = st.tabs(
-            ["Efficient Frontier & Allocations", "Monte Carlo Price Projection", "VaR & Expected Shortfall (CVaR)"]
+        tab_ef, tab_mc, tab_risk = st.tabs(
+            [
+                "Efficient Frontier & Strategies",
+                "Monte Carlo Projection",
+                "Market & Credit Risk (VaR, ES & Merton)",
+            ]
         )
 
         with tab_ef:
@@ -152,7 +212,7 @@ def render(persona="All modules"):
                     x=sim_vols * 100.0,
                     y=sim_rets * 100.0,
                     mode="markers",
-                    name="Random Portfolios",
+                    name="Random Long-Only Portfolios",
                     marker=dict(
                         size=5,
                         color=sim_sharpes,
@@ -165,9 +225,8 @@ def render(persona="All modules"):
                 )
             )
 
-            summary_rows = []
-            for label, (w, color, symbol) in special_portfolios.items():
-                r, v, s = _portfolio_stats(w, mean_ann, cov_ann)
+            for label, (w, color, symbol) in special_markers.items():
+                r, v, _ = _portfolio_stats(w, mean_ann, cov_ann)
                 fig_ef.add_trace(
                     go.Scatter(
                         x=[v * 100.0],
@@ -179,61 +238,71 @@ def render(persona="All modules"):
                         marker=dict(size=14, color=color, symbol=symbol, line=dict(width=1.5, color="#0B1120")),
                     )
                 )
-                row = {
-                    "Strategy": label,
-                    "Ann. Return (%)": round(r * 100.0, 2),
-                    "Ann. Volatility (%)": round(v * 100.0, 2),
-                    "Sharpe Ratio": round(s, 2),
-                }
-                if persona == "Quant analyst":
-                    p_m = compute_performance_metrics(returns.dot(w))
-                    row["Sortino Ratio"] = round(p_m["sortino_ratio"], 2)
-                    row["Max Drawdown (%)"] = round(p_m["max_drawdown"], 2)
-                    row["Win Rate (%)"] = round(p_m["win_rate"], 1)
-                for bank_col, wt in zip(prices.columns, w):
-                    row[f"{bank_col} (%)"] = round(wt * 100.0, 1)
-                summary_rows.append(row)
+
+            # Plot Protective Long Put point from realized hedged return series
+            lp_perf = compute_performance_metrics(long_put_ret_series)
+            fig_ef.add_trace(
+                go.Scatter(
+                    x=[lp_perf["annual_volatility"]],
+                    y=[lp_perf["annual_return"]],
+                    mode="markers+text",
+                    name="Protective Long Put",
+                    text=["Long Put Hedge"],
+                    textposition="bottom center",
+                    marker=dict(size=14, color="#FB7185", symbol="hexagon", line=dict(width=1.5, color="#0B1120")),
+                )
+            )
 
             style_plotly_figure(
                 fig_ef,
-                title="Markowitz Efficient Frontier (PSU Bank Universe)",
+                title="Markowitz Efficient Frontier + Long/Short & Long Put Strategies",
                 xaxis_title="Annualized Volatility (%)",
                 yaxis_title="Annualized Return (%)",
                 height=500,
             )
             fig_ef.update_layout(hovermode="closest")
             st.plotly_chart(fig_ef, width="stretch")
-            render_student_box(
-                persona,
-                "Each dot is a random portfolio weight combination. Moving up gives higher expected return; moving left reduces volatility. The Efficient Frontier is the top-left boundary offering the best return for each level of risk.",
-            )
 
-            summary_df = pd.DataFrame(summary_rows).set_index("Strategy")
+            summary_rows = []
+            for label, (r_ser, w_vec) in portfolio_series_map.items():
+                pm = compute_performance_metrics(r_ser)
+                row = {
+                    "Portfolio Strategy": label,
+                    "Action": _strategy_action(pm["sharpe_ratio"], pm["max_drawdown"], label),
+                    "Ann. Return (%)": round(pm["annual_return"], 2),
+                    "Ann. Volatility (%)": round(pm["annual_volatility"], 2),
+                    "Sharpe": round(pm["sharpe_ratio"], 2),
+                    "Max Drawdown (%)": round(pm["max_drawdown"], 2),
+                }
+                if persona == "Quant analyst":
+                    row["Sortino"] = round(pm["sortino_ratio"], 2)
+                    row["Win Rate (%)"] = round(pm["win_rate"], 1)
+                for bank_col, wt in zip(prices.columns, w_vec):
+                    row[f"{bank_col} (%)"] = round(wt * 100.0, 1)
+                summary_rows.append(row)
+
+            summary_df = pd.DataFrame(summary_rows).set_index("Portfolio Strategy")
             st.dataframe(summary_df, width="stretch")
             render_student_box(
                 persona,
-                "Max Sharpe finds the highest risk-adjusted return; Min Variance minimizes total volatility; Risk Parity balances risk equally across banks.",
+                "Allowing short selling (Long/Short) can push return-per-risk above the long-only frontier by shorting lagging banks. Adding a Protective Long Put trims upside slightly via option premium while protecting against severe market crashes.",
             )
 
         with tab_mc:
             mc_c1, mc_c2, mc_c3 = st.columns(3)
             with mc_c1:
                 mc_target = st.selectbox(
-                    "Simulation Target",
-                    list(prices.columns) + ["Max Sharpe Portfolio", "Risk Parity Portfolio"],
+                    "Portfolio Target",
+                    list(portfolio_series_map.keys()),
+                    index=1,
+                    key="ef_mc_target",
                 )
             with mc_c2:
-                mc_horizon = st.slider("Projection Horizon (Trading Days)", 30, 252, 126)
+                mc_horizon = st.slider("Projection Horizon (Trading Days)", 30, 252, 126, key="ef_mc_hor")
             with mc_c3:
-                mc_sims = st.slider("Monte Carlo Paths", 200, 2000, 500, step=100)
+                mc_sims = st.slider("Monte Carlo Paths", 200, 2000, 500, step=100, key="ef_mc_sims")
 
-            if mc_target == "Max Sharpe Portfolio":
-                target_ret = returns.dot(w_max_sharpe)
-            elif mc_target == "Risk Parity Portfolio":
-                target_ret = returns.dot(w_risk_parity)
-            else:
-                target_ret = returns[mc_target]
-
+            target_ret = portfolio_series_map[mc_target][0]
             paths = _simulate_gbm_paths(target_ret, mc_horizon, mc_sims)
             days_axis = np.arange(0, mc_horizon + 1)
             p5 = np.percentile(paths, 5, axis=1)
@@ -249,8 +318,8 @@ def render(persona="All modules"):
             mc_kpis = st.columns(4)
             mc_kpis[0].metric("Median Projected Value", f"{np.median(paths[-1, :]):.1f}", f"{np.median(terminal_returns):+.1f}%")
             mc_kpis[1].metric("95th Percentile (Bull)", f"{p95[-1]:.1f}")
-            mc_kpis[2].metric(f"{mc_horizon}D 95% VaR", f"{var_95_h:.2f}%")
-            mc_kpis[3].metric(f"{mc_horizon}D 95% CVaR", f"{cvar_95_h:.2f}%")
+            mc_kpis[2].metric(f"{mc_horizon}D Portfolio 95% VaR", f"{var_95_h:.2f}%")
+            mc_kpis[3].metric(f"{mc_horizon}D Portfolio 95% ES", f"{cvar_95_h:.2f}%")
 
             fig_mc = go.Figure()
             fig_mc.add_trace(go.Scatter(x=days_axis, y=p95, line=dict(width=0), showlegend=False))
@@ -275,67 +344,173 @@ def render(persona="All modules"):
                     name="25th–75th Percentile",
                 )
             )
-            fig_mc.add_trace(
-                go.Scatter(
-                    x=days_axis,
-                    y=p50,
-                    name="Median Path",
-                    line=dict(color="#F8FAFC", width=2.4),
-                )
-            )
+            fig_mc.add_trace(go.Scatter(x=days_axis, y=p50, name="Median Path", line=dict(color="#F8FAFC", width=2.4)))
             style_plotly_figure(
                 fig_mc,
-                title=f"Monte Carlo GBM Projection — {mc_target} (Base = 100)",
+                title=f"Monte Carlo Portfolio Projection — {mc_target} (Base = 100)",
                 xaxis_title="Trading Days Ahead",
-                yaxis_title="Projected Value",
-                height=430,
+                yaxis_title="Projected Portfolio Value",
+                height=420,
             )
             st.plotly_chart(fig_mc, width="stretch")
             render_student_box(
                 persona,
-                "Monte Carlo simulates hundreds of possible future paths using historical drift and volatility. The shaded bands show the likely range (25th–75th and 5th–95th percentiles) rather than one single point forecast.",
+                "Monte Carlo simulates future portfolio outcomes—not just single stocks—so diversification and hedging benefits show directly in narrower downside cones.",
             )
 
-        with tab_var:
-            var_rows = []
-            all_series = {col: returns[col] for col in prices.columns}
-            all_series["Max Sharpe Portfolio"] = returns.dot(w_max_sharpe)
-            all_series["Risk Parity Portfolio"] = returns.dot(w_risk_parity)
+        with tab_risk:
+            st.subheader("1. Portfolio Market Risk — VaR & Expected Shortfall (ES / CVaR)")
+            st.caption("All VaR and Expected Shortfall metrics below are computed strictly at the **portfolio level** across strategies (not individual banks).")
 
-            for name, r_series in all_series.items():
-                r_pct = r_series * 100.0
-                var95 = float(np.percentile(r_pct, 5))
-                var99 = float(np.percentile(r_pct, 1))
-                cvar95 = float(r_pct[r_pct <= var95].mean())
-                cvar99 = float(r_pct[r_pct <= var99].mean())
+            var_rows = []
+            for p_name, (p_ret, _) in portfolio_series_map.items():
+                ve = compute_portfolio_var_es(p_ret)
+                pm = compute_performance_metrics(p_ret)
                 row_v = {
-                    "Asset / Portfolio": name,
-                    "Daily VaR 95% (%)": round(var95, 2),
-                    "Daily CVaR 95% (%)": round(cvar95, 2),
-                    "Daily VaR 99% (%)": round(var99, 2),
-                    "Daily CVaR 99% (%)": round(cvar99, 2),
-                    "Worst Day (%)": round(float(r_pct.min()), 2),
-                    "Best Day (%)": round(float(r_pct.max()), 2),
+                    "Portfolio Strategy": p_name,
+                    "Hist. VaR 95% (%)": round(ve["hist_var_95"], 2),
+                    "Hist. ES (CVaR) 95% (%)": round(ve["hist_es_95"], 2),
+                    "Param. VaR 95% (%)": round(ve["param_var_95"], 2),
+                    "Param. ES 95% (%)": round(ve["param_es_95"], 2),
+                    "Cornish-Fisher VaR 95% (%)": round(ve["cf_var_95"], 2),
+                    "Hist. VaR 99% (%)": round(ve["hist_var_99"], 2),
+                    "Hist. ES (CVaR) 99% (%)": round(ve["hist_es_99"], 2),
+                    "Worst Day (%)": round(ve["worst_day"], 2),
                 }
                 if persona == "Quant analyst":
-                    m_v = compute_performance_metrics(r_series)
-                    row_v["Sharpe"] = round(m_v["sharpe_ratio"], 2)
-                    row_v["Sortino"] = round(m_v["sortino_ratio"], 2)
-                    row_v["Max DD (%)"] = round(m_v["max_drawdown"], 2)
-                    row_v["Win Rate (%)"] = round(m_v["win_rate"], 1)
+                    row_v["Sharpe"] = round(pm["sharpe_ratio"], 2)
+                    row_v["Sortino"] = round(pm["sortino_ratio"], 2)
+                    row_v["Max DD (%)"] = round(pm["max_drawdown"], 2)
+                    row_v["Win Rate (%)"] = round(pm["win_rate"], 1)
                 var_rows.append(row_v)
-            var_df = pd.DataFrame(var_rows).set_index("Asset / Portfolio")
+            var_df = pd.DataFrame(var_rows).set_index("Portfolio Strategy")
             st.dataframe(var_df, width="stretch")
+
+            bar_risk_df = var_df[["Hist. VaR 95% (%)", "Hist. ES (CVaR) 95% (%)"]].abs().reset_index().melt(
+                id_vars="Portfolio Strategy", var_name="Risk Measure", value_name="1-Day Loss Magnitude (%)"
+            )
+            fig_var = px.bar(bar_risk_df, x="Portfolio Strategy", y="1-Day Loss Magnitude (%)", color="Risk Measure", barmode="group")
+            style_plotly_figure(
+                fig_var,
+                title="Portfolio 1-Day 95% VaR vs Expected Shortfall (ES) by Strategy",
+                xaxis_title="Portfolio Strategy",
+                yaxis_title="Tail Loss (%)",
+                height=340,
+            )
+            fig_var.update_layout(hovermode="closest")
+            st.plotly_chart(fig_var, width="stretch")
+
+            st.divider()
+            st.subheader("2. Credit Risk Measurement — Merton Structural Model (Portfolio & Holdings)")
+
+            cr_c1, cr_c2, cr_c3 = st.columns(3)
+            with cr_c1:
+                cr_port_choice = st.selectbox(
+                    "Portfolio for Credit Aggregation",
+                    list(portfolio_series_map.keys()),
+                    index=0,
+                    key="cr_port_choice",
+                )
+            with cr_c2:
+                default_pt_pct = st.slider(
+                    "Default Point (% of Total Debt, KMV Standard)",
+                    25,
+                    100,
+                    50,
+                    step=5,
+                    key="cr_def_pt",
+                ) / 100.0
+            with cr_c3:
+                lgd_pct = st.slider("Loss Given Default — LGD (%)", 20, 75, 45, step=5, key="cr_lgd") / 100.0
+
+            fund_df = get_bank_fundamentals()
+            fund_idx = fund_df.set_index("Bank") if not fund_df.empty else pd.DataFrame()
+            credit_rows = []
+            for bank_name in prices.columns:
+                mcap = fund_idx.at[bank_name, "Market Cap (₹ Cr)"] if not fund_idx.empty and bank_name in fund_idx.index else np.nan
+                debt = fund_idx.at[bank_name, "Total Debt (₹ Cr)"] if not fund_idx.empty and bank_name in fund_idx.index and "Total Debt (₹ Cr)" in fund_idx.columns else np.nan
+                eq_vol = float(returns[bank_name].std() * np.sqrt(TRADING_DAYS_PER_YEAR))
+                merton = compute_merton_credit_risk(
+                    mcap,
+                    debt,
+                    eq_vol,
+                    default_point_ratio=default_pt_pct,
+                    lgd=lgd_pct,
+                )
+                if merton:
+                    credit_action = (
+                        "BUY (Strong Solvency)" if merton["pd_pct"] < 0.5
+                        else ("SELL / TRIM (Elevated PD)" if merton["pd_pct"] >= 2.5 else "HOLD (Monitor Leverage)")
+                    )
+                    credit_rows.append(
+                        {
+                            "Bank": bank_name,
+                            "Sector": BANK_SECTORS.get(bank_name, "PSU"),
+                            "Market Cap (₹ Cr)": round(float(mcap), 0),
+                            "Total Debt (₹ Cr)": round(float(debt), 0),
+                            "Default Point (₹ Cr)": merton["default_point_cr"],
+                            "Implied Asset Vol (%)": merton["asset_vol_pct"],
+                            "Distance-to-Default": merton["distance_to_default"],
+                            "1Y PD (%)": merton["pd_pct"],
+                            "Credit Spread (bps)": merton["credit_spread_bps"],
+                            "Expected Loss (%)": merton["expected_loss_pct"],
+                            "Credit Rating Tier": merton["credit_tier"],
+                            "Credit Action": credit_action,
+                        }
+                    )
+
+            if credit_rows:
+                credit_df = pd.DataFrame(credit_rows).set_index("Bank")
+                sel_weights = portfolio_series_map[cr_port_choice][1]
+                port_credit = compute_portfolio_credit_risk(sel_weights, credit_df)
+
+                ck1, ck2, ck3, ck4 = st.columns(4)
+                ck1.metric("Portfolio Weighted 1Y PD", f"{port_credit.get('portfolio_pd_pct', 0.0):.3f}%")
+                ck2.metric("Portfolio Expected Credit Loss", f"{port_credit.get('portfolio_el_pct', 0.0):.3f}%")
+                ck3.metric("Portfolio Distance-to-Default", f"{port_credit.get('portfolio_dd', 0.0):.2f} σ")
+                ck4.metric(
+                    "Highest-PD Holding",
+                    f"{port_credit.get('highest_pd_bank', 'N/A')}",
+                    f"PD {port_credit.get('highest_pd_pct', 0.0):.3f}%",
+                    delta_color="off",
+                )
+
+                st.dataframe(credit_df, width="stretch")
+
+                fig_cr = px.scatter(
+                    credit_df.reset_index(),
+                    x="Distance-to-Default",
+                    y="1Y PD (%)",
+                    size="Market Cap (₹ Cr)",
+                    color="Sector",
+                    text="Bank",
+                    hover_data=["Credit Spread (bps)", "Expected Loss (%)", "Credit Action"],
+                )
+                fig_cr.update_traces(textposition="top center")
+                style_plotly_figure(
+                    fig_cr,
+                    title="Merton Credit Risk Map: Distance-to-Default vs 1-Year Probability of Default (%)",
+                    xaxis_title="Distance-to-Default (σ)",
+                    yaxis_title="1Y Probability of Default (%)",
+                    height=380,
+                )
+                fig_cr.update_layout(hovermode="closest")
+                st.plotly_chart(fig_cr, width="stretch")
+            else:
+                st.info("Debt data unavailable for the selected banks; click Refresh Fundamentals in Bank Screener to fetch live debt balances.")
+
             render_student_box(
                 persona,
-                "Daily VaR 95% is the loss threshold exceeded only on the worst 5% of days. CVaR (Expected Shortfall) goes further by averaging the losses on those worst days.",
-            )
-            render_download_button(
-                var_df,
-                "psu_bank_var_cvar.csv",
-                label="Download VaR & CVaR Summary CSV",
-                key="dl_var",
+                "Portfolio VaR 95% is the daily portfolio loss threshold exceeded on only 5% of days; Expected Shortfall (ES) is the average loss on those worst 5% days. "
+                "Below it, the Merton Credit Risk model treats a bank's equity as a call option on its assets—measuring how many standard deviations (Distance-to-Default) assets sit above the default point and converting that into a 1-year Probability of Default (PD).",
             )
 
+            dl1, dl2 = st.columns(2)
+            with dl1:
+                render_download_button(var_df, "portfolio_var_es.csv", "Download Portfolio VaR & ES CSV", key="dl_var")
+            with dl2:
+                if credit_rows:
+                    render_download_button(credit_df, "portfolio_merton_credit_risk.csv", "Download Credit Risk CSV", key="dl_cr")
+
     except Exception as e:
-        st.error(f"Unable to run frontier simulation: {e}")
+        st.error(f"Unable to run frontier & risk analysis: {e}")

@@ -6,12 +6,14 @@ import streamlit as st
 
 from utils.data import (
     BANK_OPTIONS,
+    BANK_SECTORS,
     BENCHMARK_OPTIONS,
     get_bank_fundamentals,
     get_stock_data,
 )
-from utils.metrics import compute_atr, compute_performance_metrics, compute_rsi
+from utils.metrics import compute_atr, compute_bank_signal, compute_performance_metrics, compute_rsi
 from utils.ui import (
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_quant_params,
@@ -31,9 +33,10 @@ def _classify_regime(close_px, sma50, sma200):
     return "Transitional"
 
 
-def _compute_technical_scan():
-    """Run technical indicator scan across all banks in BANK_OPTIONS."""
+def _compute_technical_scan(fund_df=None):
+    """Run technical indicator scan and explicit BUY/SELL/HOLD signals across all banks in BANK_OPTIONS."""
     bench_df = get_stock_data(BENCHMARK_OPTIONS["Nifty Bank"], period="1y", interval="1d")
+    fund_idx = fund_df.set_index("Bank") if fund_df is not None and not fund_df.empty else pd.DataFrame()
     rs_series = {}
     tech_rows = []
 
@@ -57,9 +60,14 @@ def _compute_technical_scan():
         dist_50 = ((latest / sma_50) - 1.0) * 100.0 if pd.notna(sma_50) else np.nan
         dist_200 = ((latest / sma_200) - 1.0) * 100.0 if pd.notna(sma_200) else np.nan
 
+        pb = fund_idx.at[bank_name, "Price / Book"] if not fund_idx.empty and bank_name in fund_idx.index else np.nan
+        roe = fund_idx.at[bank_name, "ROE (%)"] if not fund_idx.empty and bank_name in fund_idx.index else np.nan
+        sig = compute_bank_signal(close, pb=pb, roe=roe, rsi_val=rsi_14)
+
         tech_rows.append(
             {
                 "Bank": bank_name,
+                "Sector": BANK_SECTORS.get(bank_name, "PSU"),
                 "Close (₹)": round(latest, 2),
                 "1D Chg (%)": round(day_chg, 2),
                 "RSI (14)": round(rsi_14, 1) if pd.notna(rsi_14) else None,
@@ -68,6 +76,8 @@ def _compute_technical_scan():
                 "ATR 14 (%)": round(atr_pct, 2) if pd.notna(atr_pct) else None,
                 "Vol / 20D Avg": round(vol_ratio, 2) if pd.notna(vol_ratio) else None,
                 "Regime": _classify_regime(latest, sma_50, sma_200),
+                "Action": sig["action"],
+                "Strategy Rationale": sig["reason"],
                 "Sharpe": round(perf["sharpe_ratio"], 2),
                 "Sortino": round(perf["sortino_ratio"], 2),
                 "Max Drawdown (%)": round(perf["max_drawdown"], 2),
@@ -82,6 +92,27 @@ def _compute_technical_scan():
 
     tech_df = pd.DataFrame(tech_rows).set_index("Bank")
     return tech_df, rs_series
+
+
+def _render_kpi_grid(fund_df, tech_df=None):
+    rows_list = list(fund_df.iterrows())
+    for start in range(0, len(rows_list), 5):
+        chunk = rows_list[start : start + 5]
+        kpi_cols = st.columns(len(chunk))
+        for col_ui, (_, row) in zip(kpi_cols, chunk):
+            px_str = f"₹{row['Price (₹)']:,.2f}" if pd.notna(row["Price (₹)"]) else "N/A"
+            act_tag = ""
+            if tech_df is not None and not tech_df.empty and row["Bank"] in tech_df.index:
+                act_tag = f" · {tech_df.at[row['Bank'], 'Action']}"
+            if pd.notna(row["Price / Book"]) or pd.notna(row["ROE (%)"]):
+                pb_str = f"P/B {row['Price / Book']:.2f}x" if pd.notna(row["Price / Book"]) else "P/B N/A"
+                roe_str = f"ROE {row['ROE (%)']:.1f}%" if pd.notna(row["ROE (%)"]) else "ROE N/A"
+                sub_str = f"{pb_str} | {roe_str}{act_tag}"
+            elif pd.notna(row["From 52W High (%)"]):
+                sub_str = f"{row['From 52W High (%)']:+.1f}% vs 52W High{act_tag}"
+            else:
+                sub_str = f"Price unavailable{act_tag}"
+            col_ui.metric(f"{row['Bank']} ({row.get('Sector', '')})", px_str, sub_str, delta_color="off")
 
 
 def _render_retail_view(fund_df, tech_df, rs_series):
@@ -113,12 +144,14 @@ def _render_retail_view(fund_df, tech_df, rs_series):
     )
 
     if not fund_df.empty:
-        kpi_cols = st.columns(len(fund_df))
-        for col_ui, (_, row) in zip(kpi_cols, fund_df.iterrows()):
-            px_str = f"₹{row['Price (₹)']:,.2f}" if pd.notna(row["Price (₹)"]) else "N/A"
-            pb_str = f"P/B {row['Price / Book']:.2f}x" if pd.notna(row["Price / Book"]) else "P/B N/A"
-            roe_str = f"ROE {row['ROE (%)']:.1f}%" if pd.notna(row["ROE (%)"]) else "ROE N/A"
-            col_ui.metric(row["Bank"], px_str, f"{pb_str} | {roe_str}", delta_color="off")
+        buys = tech_df.index[tech_df["Action"] == "BUY"].tolist() if not tech_df.empty else []
+        sells = tech_df.index[tech_df["Action"] == "SELL"].tolist() if not tech_df.empty else []
+        render_action_banner(
+            f"{len(buys)} BUY · {len(sells)} SELL across {len(fund_df)} banks",
+            rationale=f"BUY: {', '.join(buys[:4]) if buys else 'None'} | SELL: {', '.join(sells[:4]) if sells else 'None'}",
+            label="Screener Action Summary",
+        )
+        _render_kpi_grid(fund_df, tech_df)
 
         chart_df = fund_df.dropna(subset=["Price / Book", "ROE (%)", "Market Cap (₹ Cr)"])
         if not chart_df.empty:
@@ -176,14 +209,21 @@ def _render_retail_view(fund_df, tech_df, rs_series):
 def render(persona="All modules"):
     render_page_header(
         "Bank Screener & Technical Scanner",
-        "Compare PSU bank valuations (P/B, P/E, ROE) alongside live technical regimes and Nifty Bank relative strength.",
+        "Compare 5 PSU and 8 Private bank valuations (P/B, P/E, ROE) alongside technical regimes, relative strength, and BUY/SELL/HOLD ratings.",
+    )
+
+    sector_filter = st.radio(
+        "Sector Filter",
+        ["All 13 Banks", "PSU (5)", "Private (8)"],
+        horizontal=True,
+        key="screener_sector_filter",
     )
 
     if persona == "Quant analyst":
         render_quant_params(
             persona,
             {
-                "Universe": f"{len(BANK_OPTIONS)} NSE PSU Banks",
+                "Universe": f"{len(BANK_OPTIONS)} NSE Banks (5 PSU, 8 Private)",
                 "Technical Lookback": "1y (Daily)",
                 "RSI Window": "14 days",
                 "Trend SMAs": "50-DMA & 200-DMA",
@@ -197,7 +237,13 @@ def render(persona="All modules"):
         try:
             with st.spinner(f"Loading valuation & technical scan across all {len(BANK_OPTIONS)} banks..."):
                 fund_df = get_bank_fundamentals(force_refresh=refresh_clicked)
-                tech_df, rs_series = _compute_technical_scan()
+                tech_df, rs_series = _compute_technical_scan(fund_df)
+            if sector_filter == "PSU (5)":
+                fund_df = fund_df[fund_df["Sector"] == "PSU"]
+                tech_df = tech_df[tech_df["Sector"] == "PSU"]
+            elif sector_filter == "Private (8)":
+                fund_df = fund_df[fund_df["Sector"] == "Private"]
+                tech_df = tech_df[tech_df["Sector"] == "Private"]
             _render_retail_view(fund_df, tech_df, rs_series)
         except Exception as e:
             st.error(f"Unable to run bank screener: {e}")
@@ -219,20 +265,15 @@ def render(persona="All modules"):
             if fund_df.empty:
                 st.warning("Unable to load bank fundamental data.")
             else:
-                kpi_cols = st.columns(len(fund_df))
-                for col_ui, (_, row) in zip(kpi_cols, fund_df.iterrows()):
-                    px_str = f"₹{row['Price (₹)']:,.2f}" if pd.notna(row["Price (₹)"]) else "N/A"
-                    if pd.notna(row["Price / Book"]) or pd.notna(row["ROE (%)"]):
-                        pb_str = f"P/B {row['Price / Book']:.2f}x" if pd.notna(row["Price / Book"]) else "P/B N/A"
-                        roe_str = f"ROE {row['ROE (%)']:.1f}%" if pd.notna(row["ROE (%)"]) else "ROE N/A"
-                        sub_str = f"{pb_str} | {roe_str}"
-                    elif pd.notna(row["From 52W High (%)"]):
-                        sub_str = f"{row['From 52W High (%)']:+.1f}% vs 52W High"
-                    else:
-                        sub_str = "Price unavailable"
-                    col_ui.metric(row["Bank"], px_str, sub_str, delta_color="off")
+                if sector_filter == "PSU (5)":
+                    fund_view = fund_df[fund_df["Sector"] == "PSU"].copy()
+                elif sector_filter == "Private (8)":
+                    fund_view = fund_df[fund_df["Sector"] == "Private"].copy()
+                else:
+                    fund_view = fund_df.copy()
 
-                st.dataframe(fund_df.set_index("Bank"), width="stretch")
+                _render_kpi_grid(fund_view)
+                st.dataframe(fund_view.set_index("Bank"), width="stretch")
                 render_student_box(
                     persona,
                     "This table compares valuation and profitability across PSU banks. Lower P/B and P/E indicate cheaper valuation relative to book value and earnings, while higher ROE (%) shows stronger capital efficiency.",
@@ -295,14 +336,27 @@ def render(persona="All modules"):
     with tab_tech:
         try:
             with st.spinner(f"Scanning technical indicators across all {len(BANK_OPTIONS)} banks..."):
-                tech_df, rs_series = _compute_technical_scan()
+                tech_df, rs_series = _compute_technical_scan(fund_df if not fund_df.empty else get_bank_fundamentals())
+                if sector_filter == "PSU (5)":
+                    tech_view = tech_df[tech_df["Sector"] == "PSU"]
+                elif sector_filter == "Private (8)":
+                    tech_view = tech_df[tech_df["Sector"] == "Private"]
+                else:
+                    tech_view = tech_df
 
                 if persona == "Quant analyst":
-                    display_tech = tech_df
+                    display_tech = tech_view
                 else:
-                    base_cols = [c for c in tech_df.columns if c not in ("Sharpe", "Sortino", "Max Drawdown (%)", "Win Rate (%)")]
-                    display_tech = tech_df[base_cols]
+                    base_cols = [c for c in tech_view.columns if c not in ("Sharpe", "Sortino", "Max Drawdown (%)", "Win Rate (%)")]
+                    display_tech = tech_view[base_cols]
 
+                buys = tech_view.index[tech_view["Action"] == "BUY"].tolist()
+                sells = tech_view.index[tech_view["Action"] == "SELL"].tolist()
+                render_action_banner(
+                    f"{len(buys)} BUY · {len(sells)} SELL",
+                    rationale=f"BUY: {', '.join(buys[:4]) if buys else 'None'} | SELL: {', '.join(sells[:4]) if sells else 'None'}",
+                    label="Technical & Valuation Signal",
+                )
                 st.dataframe(display_tech, width="stretch")
                 render_student_box(
                     persona,

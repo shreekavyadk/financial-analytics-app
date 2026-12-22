@@ -16,7 +16,35 @@ BANK_OPTIONS = {
     "State Bank of India": "SBIN.NS",
     "Indian Overseas Bank": "IOB.NS",
     "Central Bank of India": "CENTRALBK.NS",
+    "Bank of Baroda": "BANKBARODA.NS",
+    "HDFC Bank": "HDFCBANK.NS",
+    "ICICI Bank": "ICICIBANK.NS",
+    "Axis Bank": "AXISBANK.NS",
+    "Kotak Mahindra Bank": "KOTAKBANK.NS",
+    "IndusInd Bank": "INDUSINDBK.NS",
+    "Federal Bank": "FEDERALBNK.NS",
+    "IDFC First Bank": "IDFCFIRSTB.NS",
+    "Bandhan Bank": "BANDHANBNK.NS",
 }
+
+BANK_SECTORS = {
+    "Union Bank of India": "PSU",
+    "State Bank of India": "PSU",
+    "Indian Overseas Bank": "PSU",
+    "Central Bank of India": "PSU",
+    "Bank of Baroda": "PSU",
+    "HDFC Bank": "Private",
+    "ICICI Bank": "Private",
+    "Axis Bank": "Private",
+    "Kotak Mahindra Bank": "Private",
+    "IndusInd Bank": "Private",
+    "Federal Bank": "Private",
+    "IDFC First Bank": "Private",
+    "Bandhan Bank": "Private",
+}
+
+PSU_BANKS = [name for name, sec in BANK_SECTORS.items() if sec == "PSU"]
+PRIVATE_BANKS = [name for name, sec in BANK_SECTORS.items() if sec == "Private"]
 
 TICKER_TO_BANK = {ticker: name for name, ticker in BANK_OPTIONS.items()}
 
@@ -292,6 +320,7 @@ def get_bank_fundamentals(force_refresh=False):
         low_52w = info.get("fiftyTwoWeekLow") or fallback["low_52w"]
         roe = info.get("returnOnEquity")
         beta = info.get("beta")
+        total_debt = info.get("totalDebt")
 
         if beta is None and not fallback["returns"].empty and not bench_returns.empty:
             aligned = pd.concat([fallback["returns"], bench_returns], axis=1).dropna()
@@ -304,9 +333,11 @@ def get_bank_fundamentals(force_refresh=False):
         rows.append(
             {
                 "Bank": name,
+                "Sector": BANK_SECTORS.get(name, "PSU"),
                 "Ticker": ticker,
                 "Price (₹)": round(float(price), 2) if price is not None else None,
                 "Market Cap (₹ Cr)": round(float(mcap) / 1e7, 0) if mcap is not None else None,
+                "Total Debt (₹ Cr)": round(float(total_debt) / 1e7, 0) if total_debt is not None else None,
                 "Trailing P/E": round(float(info["trailingPE"]), 2) if info.get("trailingPE") is not None else None,
                 "Price / Book": round(float(info["priceToBook"]), 2) if info.get("priceToBook") is not None else None,
                 "ROE (%)": round(float(roe) * 100.0, 2) if roe is not None else None,

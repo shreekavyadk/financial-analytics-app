@@ -5,9 +5,10 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 from utils.data import BANK_OPTIONS, get_bank_fundamentals, get_stock_data
-from utils.metrics import DEFAULT_RISK_FREE_RATE, TRADING_DAYS_PER_YEAR, compute_performance_metrics
+from utils.metrics import DEFAULT_RISK_FREE_RATE, TRADING_DAYS_PER_YEAR, compute_bank_signal, compute_performance_metrics
 from utils.ui import (
     COLOR_PALETTE,
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -114,6 +115,27 @@ def render(persona="All modules"):
     daily_change_pct = ((latest_close / prev_close) - 1.0) * 100.0 if prev_close else 0.0
     returns = df["Close"].pct_change().dropna()
     perf = compute_performance_metrics(returns)
+
+    above_count = sum(
+        1 for s in selected_smas if pd.notna(df[f"SMA_{s}"].iloc[-1]) and latest_close >= df[f"SMA_{s}"].iloc[-1]
+    )
+    valid_smas = sum(1 for s in selected_smas if pd.notna(df[f"SMA_{s}"].iloc[-1]))
+    sig = compute_bank_signal(df["Close"])
+    if valid_smas > 0:
+        if above_count == valid_smas:
+            ma_action = "BUY"
+            ma_reason = f"Price ₹{latest_close:,.2f} is above all {valid_smas} selected SMAs ({sig['reason']})"
+        elif above_count == 0:
+            ma_action = "SELL"
+            ma_reason = f"Price ₹{latest_close:,.2f} is below all {valid_smas} selected SMAs ({sig['reason']})"
+        else:
+            ma_action = "HOLD"
+            ma_reason = f"Price is above {above_count}/{valid_smas} SMAs — wait for clear breakout"
+    else:
+        ma_action = sig["action"]
+        ma_reason = sig["reason"]
+
+    render_action_banner(ma_action, rationale=ma_reason, label=f"{selected_stock} Trend Action")
 
     if persona == "Quant analyst":
         render_quant_params(

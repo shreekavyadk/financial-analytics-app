@@ -5,8 +5,9 @@ import streamlit as st
 from arch import arch_model
 
 from utils.data import BANK_OPTIONS, get_stock_data
-from utils.metrics import TRADING_DAYS_PER_YEAR, compute_performance_metrics
+from utils.metrics import TRADING_DAYS_PER_YEAR, compute_bank_signal, compute_performance_metrics
 from utils.ui import (
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -106,6 +107,19 @@ def render(persona="All modules"):
         latest_ann_vol = latest_daily_vol * np.sqrt(TRADING_DAYS_PER_YEAR)
         mean_daily_vol = float(cond_vol.mean())
         end_forecast_vol = float(forecast_daily_vol[-1])
+
+        trend_sig = compute_bank_signal(df["Close"])
+        if latest_daily_vol <= mean_daily_vol * 1.15 and end_forecast_vol <= latest_daily_vol * 1.05 and trend_sig["action"] == "BUY":
+            garch_action = "BUY"
+            garch_reason = f"Calm/easing volatility ({latest_ann_vol:.1f}% ann.) + {trend_sig['reason']}"
+        elif latest_daily_vol > mean_daily_vol * 1.35 or (trend_sig["action"] == "SELL" and end_forecast_vol >= latest_daily_vol):
+            garch_action = "SELL / REDUCE"
+            garch_reason = f"Elevated volatility ({latest_ann_vol:.1f}% vs {mean_daily_vol * np.sqrt(TRADING_DAYS_PER_YEAR):.1f}% avg)"
+        else:
+            garch_action = "HOLD"
+            garch_reason = f"Volatility at {latest_ann_vol:.1f}% ann. ({trend_sig['action']} trend)"
+
+        render_action_banner(garch_action, rationale=garch_reason, label=f"{selected_bank} Volatility Regime Action")
 
         if persona == "Quant analyst":
             render_quant_params(

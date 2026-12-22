@@ -9,6 +9,7 @@ import streamlit as st
 from utils.data import BANK_OPTIONS, BENCHMARK_OPTIONS, get_multiple_stock_data
 from utils.metrics import compute_performance_metrics
 from utils.ui import (
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -191,6 +192,20 @@ def render(persona="All modules"):
         bounds_verdict = _classify_bounds_result(float(bt.statistic), bt.critical_values)
         ect_coef = float(uecm_res.params.get(f"{dep_bank}.L1", np.nan))
         rmse = float(np.sqrt(np.mean(ardl_res.resid ** 2)))
+
+        resid_std = float(np.std(ardl_res.resid))
+        last_resid = float(ardl_res.resid.iloc[-1])
+        if resid_std > 0 and last_resid <= -0.75 * resid_std and (pd.isna(ect_coef) or ect_coef < 0):
+            ardl_action = f"BUY ({dep_bank})"
+            ardl_reason = f"Latest residual {last_resid:+.4f} below equilibrium (mean-reversion upside)"
+        elif resid_std > 0 and last_resid >= 0.75 * resid_std:
+            ardl_action = f"SELL ({dep_bank})"
+            ardl_reason = f"Latest residual {last_resid:+.4f} stretched above ARDL equilibrium"
+        else:
+            ardl_action = "HOLD"
+            ardl_reason = f"{dep_bank} trades near ARDL equilibrium (residual {last_resid:+.4f})"
+
+        render_action_banner(ardl_action, rationale=ardl_reason, label="ARDL Equilibrium Signal")
 
         if persona == "Quant analyst":
             render_quant_params(

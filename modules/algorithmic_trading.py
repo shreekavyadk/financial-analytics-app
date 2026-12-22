@@ -15,6 +15,7 @@ from utils.metrics import (
 )
 from utils.ui import (
     COLOR_PALETTE,
+    render_action_banner,
     render_download_button,
     render_page_header,
     render_period_controls,
@@ -211,6 +212,23 @@ def render(persona="All modules"):
             if trade_returns
             else 0.0
         )
+
+        last_sig = int(df["Signal"].iloc[-1])
+        prev_sig = int(df["Signal"].iloc[-2]) if len(df) > 1 else last_sig
+        if last_sig == 1 and prev_sig == 0:
+            algo_action = "BUY"
+            algo_reason = f"Fresh {strategy} bullish entry signal on latest bar"
+        elif last_sig == 1:
+            algo_action = "BUY / HOLD LONG"
+            algo_reason = f"{strategy} remains in an active long position"
+        elif last_sig == 0 and prev_sig == 1:
+            algo_action = "SELL"
+            algo_reason = f"Fresh {strategy} exit/sell signal triggered on latest bar"
+        else:
+            algo_action = "HOLD (Cash / Flat)"
+            algo_reason = f"No active entry trigger under {strategy}"
+
+        render_action_banner(algo_action, rationale=algo_reason, label=f"{selected_bank} Strategy Action")
 
         if persona == "Quant analyst":
             q_params = {
